@@ -99,7 +99,9 @@ export default function App() {
 
   const showReticle = ready && !menu && view === 'player'
 
-  return <main className="game-shell">
+  return <main className="game-shell" onContextMenuCapture={event => {
+    if (event.target instanceof Element && event.target.closest('button, summary')) event.preventDefault()
+  }}>
     <section className="game-world" aria-label="بازی نگهبان شهر">
       <div ref={host} className="canvas-host" />
       {showReticle && <div className="aim-reticle" aria-hidden="true" />}

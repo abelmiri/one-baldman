@@ -67,6 +67,23 @@ async page => {
         transformError = Math.max(transformError, point.distanceTo(new T.Vector3().fromBufferAttribute(attribute, i)));
       }
       assert(transformError < .0001, 'cape detail did not follow cloth rotation: ' + transformError);
+      const hemHeight = () => {
+        let height = 0;
+        for (let column = 0; column < particles; column++) {
+          const index = (column * particles + particles - 1) * 3;
+          height += lab.clothPositions[index + 1];
+        }
+        return height / particles - lab.ragdoll.parts.get('pelvis').body.translation().y;
+      };
+      const restingHem = hemHeight();
+      lab.touchDirections.add('forward');
+      for (let i = 0; i < 240; i++) lab.step();
+      const walkingLift = hemHeight() - restingHem;
+      assert(walkingLift > .3, 'walking cape still obscures the boots: ' + walkingLift);
+      lab.clearMovement();
+      for (let i = 0; i < 360; i++) lab.step();
+      const settlingError = Math.abs(hemHeight() - restingHem);
+      assert(settlingError < .06, 'cape did not settle after walking: ' + settlingError);
       const phases = [];
       for (const [phase, frames] of [['walk', 90], ['flight', 180], ['release', 90]]) {
         lab.clearMovement();
@@ -89,7 +106,7 @@ async page => {
       assert(!lab.capeSurface && lab.clothMesh.geometry.getAttribute('position').array.every(Number.isFinite),
         'free sheet mode regressed');
       return { passed: true, calmFoldTurns: turns, idleMotion: motion, collarAttached: true,
-        rotationError: transformError, phases, resetMemory: memory, freeSheet: true };
+        rotationError: transformError, walkingLift, settlingError, phases, resetMemory: memory, freeSheet: true };
     } finally {
       lab.settings = settings;
       lab.reset();

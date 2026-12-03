@@ -48,6 +48,7 @@ const CITY_WORLD_HALF = ISLAND_HALF * CITY_SCALE
 const CAMERA_ROTATE_SPEED = 1.35
 const CAMERA_SHOULDER_OFFSET = 1.4
 const CAMERA_DEFAULT_ZOOM = 1.2
+const CAMERA_GROUNDED_ZOOM = 1.22
 const CAMERA_INTERIOR_ZOOM = 1.3
 const CAMERA_GROUND_CLEARANCE = .35
 const vector = (x: number, y: number, z: number) => ({ x, y, z })
@@ -351,7 +352,7 @@ export class ClothLab {
       this.impactDestructionRecovery = false
       this.impactDestructionUntil = this.elapsed + 3
     }
-    this.capeMotion?.beforeStep(STEP, this.settings.wind, this.settings.windDirection, this.elapsed)
+    this.capeMotion?.beforeStep(STEP, this.settings.wind, this.settings.windDirection, this.elapsed, this.ragdoll.forwardGroundSpeed)
     this.cloth.resetForces(true)
     if (this.settings.wind > 0 && !this.capeMotion) {
       const wind = this.settings.wind / 3
@@ -427,7 +428,8 @@ export class ClothLab {
     }
     if (this.settings.playing && this.cameraView === 'player' && this.ragdoll) {
       const interior = this.city.buildingAt(this.focus)
-      const nextZoom = interior ? CAMERA_INTERIOR_ZOOM : 1
+      const grounded = this.settings.standing && this.ragdoll.flightState === 'grounded'
+      const nextZoom = interior ? CAMERA_INTERIOR_ZOOM : grounded ? CAMERA_GROUNDED_ZOOM : 1
       const zoom = THREE.MathUtils.damp(this.cameraZoom, nextZoom, 6, delta)
       if (Math.abs(zoom - this.cameraZoom) > 1e-4) {
         this.camera.position.sub(this.controls.target).multiplyScalar(this.cameraZoom / zoom).add(this.controls.target)
@@ -580,7 +582,9 @@ export class ClothLab {
       this.fog.far = 1100
       this.ragdoll?.controlFocus(this.focus)
       this.controls.target.copy(this.focus)
-      this.lookOffset.set(0, 2.8, -9.5).divideScalar(CAMERA_DEFAULT_ZOOM)
+      const grounded = this.settings.standing && this.ragdoll?.flightState === 'grounded'
+      if (grounded) this.cameraZoom = CAMERA_GROUNDED_ZOOM
+      this.lookOffset.set(0, grounded ? 2.2 : 2.8, -9.5).divideScalar(CAMERA_DEFAULT_ZOOM * this.cameraZoom)
         .applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.ragdoll?.viewHeading ?? 0)
       this.camera.position.copy(this.focus).add(this.lookOffset)
       this.cameraRight.crossVectors(THREE.Object3D.DEFAULT_UP, this.lookOffset).normalize()

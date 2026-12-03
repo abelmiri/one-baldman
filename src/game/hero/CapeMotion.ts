@@ -45,7 +45,7 @@ export class CapeMotion {
     }
   }
 
-  beforeStep(dt: number, wind = 0, windDirection = 0, time = 0) {
+  beforeStep(dt: number, wind = 0, windDirection = 0, time = 0, forwardGroundSpeed = 0) {
     this.carrierVelocity.copy(this.carrier.nextTranslation()).sub(this.carrier.translation()).divideScalar(dt)
     const drag = Math.exp(-.3 * dt)
     const velocities = this.cloth.particleVelocities()
@@ -66,6 +66,9 @@ export class CapeMotion {
     }
     const angle = windDirection * Math.PI / 180
     const windSpeed = Math.max(0, wind) * .18
+    // Air entering under the hem makes the cloth stream back as the hero
+    // strides forward, exposing the boots without changing the resting cut.
+    const groundStride = THREE.MathUtils.smoothstep(forwardGroundSpeed, .25, 2.4)
     for (let i = 0; i < this.count * this.count; i++) {
       if (i % this.count === 0) continue // Sewn particles are owned by their rigid anchors.
       const column = Math.floor(i / this.count), row = i % this.count
@@ -96,12 +99,12 @@ export class CapeMotion {
       const flutter = windSpeed * .09 * exposure * Math.sin(phase * 1.73 + column * .41)
       this.airVelocity.x -= Math.sin(angle) * flutter
       this.airVelocity.z += Math.cos(angle) * flutter
-      this.airVelocity.y = flutter * .55
+      this.airVelocity.y = flutter * .55 + 2.3 * groundStride * exposure ** 2
       this.relativeAir.copy(this.velocity).sub(this.airVelocity)
       const normalSpeed = this.relativeAir.dot(this.normal)
       // Implicit quadratic drag cannot overshoot the air velocity at full boost.
       // Normal pressure dominates; light tangential drag lets cloth stream out.
-      const normalDrag = .85 * Math.abs(normalSpeed) * dt
+      const normalDrag = (.85 + 3.7 * groundStride * exposure) * Math.abs(normalSpeed) * dt
       const skinDrag = .025 * this.relativeAir.length() * dt
       this.relativeAir.addScaledVector(this.normal, -normalSpeed * normalDrag / (1 + normalDrag))
         .multiplyScalar(1 / (1 + skinDrag))

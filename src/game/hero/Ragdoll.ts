@@ -3,6 +3,8 @@ import RAPIER from '@dimforge/rapier3d'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { CharacterAnimation, type GetUpStyle, type LimbPose } from './CharacterAnimation'
 import { addHeroAppearance } from './HeroAppearance'
+import { LegIK } from './locomotion/LegIK'
+import type { GroundHit } from './locomotion/FootPlanner'
 
 type Part = {
   body: RAPIER.RigidBody
@@ -39,6 +41,7 @@ type PoseLink = {
 // Physical bodies never collide with the cape. Kinematic copies provide its
 // collision surface and collar anchors, including while the real body ragdolls.
 const BODY_GROUPS = 0x00040005
+const GROUND_MOVEMENT_GROUPS = 0x00040001
 const CAPE_PROXY_GROUPS = 0x00080002
 const COLLAR_PROXY_GROUPS = 0x00100002
 
@@ -52,7 +55,8 @@ export class Ragdoll {
   readonly meshes: THREE.Object3D[] = []
   private angularJoints: AngularJoint[] = []
   private poseLinks: PoseLink[] = []
-  private legChains: PoseLink[][] = []
+  private legs: LegIK[]
+  private controller: RAPIER.KinematicCharacterController
   readonly capeBodies = new Map<string, RAPIER.RigidBody>()
   private ballMotors = new Map<string, AngularJoint>()
   private hinges = new Map<string, RAPIER.RevoluteImpulseJoint>()
@@ -91,14 +95,23 @@ export class Ragdoll {
   private measuredVelocity = new THREE.Vector3()
   private pelvisPosition = new THREE.Vector3()
   private pelvisRotation = new THREE.Quaternion()
+  private platformDelta = new THREE.Vector3()
+  private previousPlatformDelta = new THREE.Vector3()
+  private groundMove = new THREE.Vector3()
+  private reachDrop = 0
   private poseDt = 1 / 60
   private poseResponse = 14
   private ballTargets = new Map<string, THREE.Vector3>()
   private hingeTargets = new Map<string, number>()
   private hingeLimits = new Map<string, [number, number]>()
   private ownBodies = new Set<number>()
+  private ownColliders = new Set<number>()
+  private movementPassThrough = new Set<number>()
+  private movementFilter = (collider: RAPIER.Collider) =>
+    !this.ownColliders.has(collider.handle) && !this.movementPassThrough.has(collider.handle)
   private groundRay = new RAPIER.Ray(v(0, 0, 0), v(0, -1, 0))
   private groundHeight = .04
+  private reportedGroundHeight = .04
   private flightRotation = new THREE.Quaternion()
   private flightTravel = new THREE.Vector3()
   private headAim = new THREE.Quaternion()
@@ -116,7 +129,6 @@ export class Ragdoll {
   private seatVisible = false
   private seatColliding = false
   private supportTarget: THREE.Vector3
-  private footContacts = [false, false]
   private standing = false
   private q1 = new THREE.Quaternion()
   private q2 = new THREE.Quaternion()
@@ -200,8 +212,13 @@ export class Ragdoll {
       this.hinge(ankle, foot, point(sign * 0.225, 0.10), v(1, 0, 0), -0.65, 0.75)
     }
     this.disposeAppearance = addHeroAppearance(this.parts, onAppearanceReady)
-    this.legChains = ['left', 'right'].map(side => this.poseLinks.filter(({ child }) =>
-      ['Thigh', 'Shin', 'Ankle', 'Foot'].some(limb => child.mesh.userData.partId === side + limb)))
+    this.legs = ['left', 'right'].map(side => {
+      const links = this.poseLinks.filter(({ child }) =>
+        ['Thigh', 'Shin', 'Ankle', 'Foot'].some(limb => child.mesh.userData.partId === side + limb))
+      const [thigh, shin, ankle, boot] = links
+      return new LegIK(thigh, shin, ankle, boot, boot.child.mesh.getObjectByName('boot-sole') as THREE.Mesh)
+    })
+    this.controller = world.createCharacterController(.012)
     this.createCapeBodies()
 
     this.supportTarget = point(0, STAND_HEIGHT)
@@ -223,6 +240,7 @@ export class Ragdoll {
         world.createCollider(RAPIER.ColliderDesc.cuboid(0.0275, 0.255, 0.0275).setTranslation(x, 0.135, z), this.seatBody)
       }
     }
+    for (let i = 0; i < this.seatBody.numColliders(); i++) this.ownColliders.add(this.seatBody.collider(i).handle)
     this.seat.visible = false
     scene.add(this.seat)
     this.setStanding(standing)
@@ -235,8 +253,9 @@ export class Ragdoll {
       .setTranslation(position.x, position.y, position.z)
       .setLinearDamping(0.2).setAngularDamping(1.4).setCcdEnabled(true)
       .setAdditionalSolverIterations(1))
-    this.world.createCollider(collider.setMass(mass).setFriction(0.8).setRestitution(0)
+    const shape = this.world.createCollider(collider.setMass(mass).setFriction(0.8).setRestitution(0)
       .setCollisionGroups(BODY_GROUPS).setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL), body)
+    this.ownColliders.add(shape.handle)
     const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.03 }))
     mesh.name = label
     mesh.userData.partId = id
@@ -309,13 +328,15 @@ export class Ragdoll {
     this.flightHeld = controlled && (held || (this.airborne && !this.falling)) && !this.descending
     this.flightPitch = pitch
     this.flightBank = bank
-    this.groundHeight = Math.max(groundHeight, this.heldSupportHeight ?? -Infinity)
+    this.reportedGroundHeight = groundHeight
     if (this.ascentHeld && !this.airborne) {
       this.airborne = true
       this.flightAge = 0
       this.flightBoost = 0
       this.verticalVelocity = 0
       this.animation.resetFeet()
+      this.previousPlatformDelta.set(0, 0, 0)
+      this.reachDrop = 0
       this.sitting = false
       this.sitBlend = 0
       this.seatVisible = this.seat.visible = false
@@ -363,6 +384,11 @@ export class Ragdoll {
   get altitude() {
     return Math.max(0, this.parts.get('pelvis')!.body.translation().y - STAND_HEIGHT)
   }
+  get forwardGroundSpeed() {
+    if (!this.standing || this.airborne || this.recovery || this.sitBlend > .12) return 0
+    return Math.max(0, this.measuredVelocity.x * Math.sin(this.heading) + this.measuredVelocity.z * Math.cos(this.heading))
+  }
+
   get speed() {
     return this.velocity.copy(this.parts.get('pelvis')!.body.linvel()).length()
   }
@@ -652,25 +678,34 @@ export class Ragdoll {
     }
   }
 
-  private sampleGround = (position: THREE.Vector3, normal: THREE.Vector3) => {
-    return this.groundBelow(position, this.groundHeight + .55, normal, 1.1)
+  private sampleGround = (position: THREE.Vector3, normal: THREE.Vector3, hit?: GroundHit) => {
+    return this.queryGround(position, this.groundHeight + MAX_STEP_HEIGHT + .03, MAX_STEP_HEIGHT + .59,
+      false, normal, hit)
   }
 
   private groundBelow(position: THREE.Vector3, ceiling: number, normal?: THREE.Vector3, distance = 500, ignoreBuildings = false) {
+    const height = this.queryGround(position, ceiling, distance, ignoreBuildings, normal)
+    return Math.max(Number.isFinite(height) ? height : this.reportedGroundHeight, this.heldSupportHeight ?? -Infinity)
+  }
+
+  private queryGround(position: THREE.Vector3, ceiling: number, distance: number, ignoreBuildings = false,
+    normal?: THREE.Vector3, contact?: GroundHit) {
     this.groundRay.origin.x = position.x
     this.groundRay.origin.y = ceiling
     this.groundRay.origin.z = position.z
     let nearest = Infinity
     normal?.set(0, 1, 0)
+    if (contact) contact.frame = null
     // Ignore downward exits when the ray starts inside a wall or rooftop fixture.
     this.world.intersectionsWithRay(this.groundRay, distance, false, hit => {
       if (hit.normal.y > .65 && hit.timeOfImpact < nearest) {
         nearest = hit.timeOfImpact
         normal?.copy(hit.normal)
+        if (contact) contact.frame = hit.collider
       }
       return true
     }, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, ignoreBuildings ? this.isFlightGroundCollider : this.isGroundCollider)
-    return Math.max(Number.isFinite(nearest) ? ceiling - nearest : this.groundHeight, this.heldSupportHeight ?? -Infinity)
+    return ceiling - nearest
   }
 
   private isGroundCollider = (collider: RAPIER.Collider) => {
@@ -686,7 +721,31 @@ export class Ragdoll {
     this.seatBody.setEnabled(enabled)
   }
 
-  private updatePose(dt: number) {
+  private moveOnGround(collider: RAPIER.Collider, dt: number, isDestructible?: (collider: RAPIER.Collider) => boolean) {
+    this.groundMove.copy(this.moveVelocity).multiplyScalar(dt).setY(0)
+    if (this.groundMove.lengthSq() <= 1e-8) return
+    // Keep the existing impact/destruction rules while using Rapier's corrected
+    // root movement. Collect exceptions after the WASM query releases its borrows.
+    this.movementPassThrough.clear()
+    for (let attempt = 0; attempt < 3; attempt++) {
+      this.controller.computeColliderMovement(collider, this.groundMove,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, GROUND_MOVEMENT_GROUPS, this.movementFilter)
+      if (attempt === 2) break
+      const hits = this.controller.numComputedCollisions()
+      const previous = this.movementPassThrough.size
+      for (let index = 0; index < hits; index++) {
+        const obstacle = this.controller.computedCollision(index)?.collider
+        if (obstacle && ((this.collisionProtected && isDestructible?.(obstacle))
+          || this.impactPassThrough?.(obstacle, this.moveVelocity.length()))) {
+          this.movementPassThrough.add(obstacle.handle)
+        }
+      }
+      if (this.movementPassThrough.size === previous) break
+    }
+    this.supportTarget.add(this.controller.computedMovement())
+  }
+
+  private updatePose(dt: number, contactFilter?: (collider: RAPIER.Collider) => boolean) {
     this.poseDt = dt
     this.poseResponse = this.falling ? 96 : this.airborne || this.recovery ? 14 : this.running ? 96 : 22
     const active = this.standing
@@ -738,49 +797,51 @@ export class Ragdoll {
     const speed = this.running ? RUN_SPEED : 2.4
     this.position.copy(this.direction).multiplyScalar(hasDirection ? speed : 0)
     this.moveVelocity.lerp(this.position, 1 - Math.exp(-8 * dt))
-    this.supportTarget.addScaledVector(this.moveVelocity, dt)
-    // Sample at the new position every physics step, including while idle.
-    this.groundHeight = this.groundBelow(this.supportTarget, this.supportTarget.y - .6)
-    // Retain support while a planted sole still overlaps the ledge. Starting the
-    // fall at the pelvis center can drag a trailing boot through the roof edge.
-    for (const [index, side] of ['left', 'right'].entries()) {
-      if (this.animation.feet[index].swinging) continue
-      const foot = this.parts.get(`${side}Foot`)!.body
-      this.q1.copy(foot.rotation())
-      for (const x of [-.1, .1]) for (const z of [-.205, .205]) {
-        this.position.set(x, 0, z).applyQuaternion(this.q1).add(foot.translation())
-        const height = this.groundBelow(this.position, this.supportTarget.y - .6)
-        if (Math.abs(this.supportTarget.y - (height + STAND_HEIGHT - .04)) < .55) {
-          this.groundHeight = Math.max(this.groundHeight, height)
-        }
+    const pelvis = this.parts.get('pelvis')!.body
+    // Measure the movement Rapier actually completed on the preceding tick.
+    // Platform translation belongs to the support, so riding it doesn't start a gait.
+    this.measuredVelocity.copy(pelvis.linvel()).sub(this.position.copy(this.previousPlatformDelta).divideScalar(dt)).setY(0)
+    if (this.sitBlend > .12) this.measuredVelocity.set(0, 0, 0)
+    this.animation.gait.refresh(this.platformDelta)
+    this.previousPlatformDelta.copy(this.platformDelta)
+    this.supportTarget.copy(pelvis.translation()).add(this.platformDelta)
+    this.moveOnGround(pelvis.collider(0), dt, contactFilter)
+    const ceiling = Math.max(this.groundHeight + MAX_STEP_HEIGHT + .015, this.supportTarget.y - .69)
+    let ground = this.queryGround(this.supportTarget, ceiling, 500)
+    // Keep trailing support over an edge only while a planted foot is reachable.
+    for (const foot of this.animation.feet) {
+      if (foot.state === 'stance' && Math.hypot(foot.position.x - this.supportTarget.x, foot.position.z - this.supportTarget.z) < .57) {
+        ground = Math.max(ground, foot.position.y)
       }
     }
+    this.groundHeight = Math.max(ground, this.heldSupportHeight ?? -Infinity)
+    if (!Number.isFinite(this.groundHeight)) this.groundHeight = this.reportedGroundHeight
     this.standHeight = this.groundHeight + STAND_HEIGHT - .04
-    if (this.supportTarget.y - this.standHeight > .55 && this.sitBlend < .12) {
+    if ((!Number.isFinite(ground) && this.heldSupportHeight === null && this.impactTime > dt
+      || this.supportTarget.y - this.standHeight > .55) && this.sitBlend < .12) {
       this.airborne = this.falling = true
       this.flightHeld = false
       this.flightAge = 1
       this.verticalVelocity = 0
       this.animation.resetFeet()
+      this.previousPlatformDelta.set(0, 0, 0)
+      this.reachDrop = 0
       return
     }
-    // Keep both legs within reach when straddling a ridge or a side slope.
+    // Choose a reachable baseline when the feet straddle a curb or side slope.
     let support = this.groundHeight
     for (const side of [-1, 1]) {
       this.position.set(side * .225 * Math.cos(this.heading), 0, -side * .225 * Math.sin(this.heading))
         .add(this.supportTarget)
       const height = this.sampleGround(this.position, this.contactNormal)
-      if (this.groundHeight - height < .45) support = Math.min(support, height)
+      if (this.groundHeight - height < .44) support = Math.min(support, height)
     }
     this.standHeight = support + STAND_HEIGHT - .04
-    const pelvis = this.parts.get('pelvis')!.body
-    this.pelvisPosition.copy(pelvis.translation())
+    this.pelvisPosition.copy(this.supportTarget)
     this.pelvisRotation.copy(pelvis.rotation())
-    this.measuredVelocity.copy(this.moveVelocity)
-    if (this.sitBlend > .12) this.measuredVelocity.set(0, 0, 0)
     this.landingImpact = THREE.MathUtils.damp(this.landingImpact, 0, 7, dt)
     this.animation.walk(dt, this.pelvisPosition, this.pelvisRotation, this.heading,
-      this.measuredVelocity, this.running, this.turnRate, this.landingImpact, this.sampleGround, this.footContacts)
+      this.measuredVelocity, this.running, this.turnRate, this.landingImpact, this.sampleGround)
     this.animation.blow(dt, this.blowing)
     const lowerBlend = THREE.MathUtils.smoothstep(this.sitBlend, .65, .98)
     const poseBlend = THREE.MathUtils.smoothstep(this.sitBlend, 0, .70)
@@ -791,7 +852,17 @@ export class Ragdoll {
     this.applyLimbPose('right', this.animation.right, poseBlend)
     this.applyHeadPose()
     const height = THREE.MathUtils.lerp(this.standHeight + this.animation.height, this.groundHeight + .68, lowerBlend)
-    this.supportTarget.y = THREE.MathUtils.damp(this.supportTarget.y, height, 8, dt)
+    this.supportTarget.y = THREE.MathUtils.damp(this.supportTarget.y + this.reachDrop, height, 8, dt)
+    this.reachDrop = THREE.MathUtils.damp(this.reachDrop, 0, 30, dt)
+    if (this.sitBlend < .12) {
+      const root = this.parts.get('pelvis')!
+      root.targetPosition.copy(this.supportTarget)
+      root.targetRotation.copy(this.torsoTarget).multiply(this.q1.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -this.animation.twist))
+      for (let i = 0; i < this.legs.length; i++) {
+        this.reachDrop = Math.max(this.reachDrop, Math.min(.32, this.legs[i].prepare(this.animation.feet[i])))
+      }
+    }
+    this.supportTarget.y -= this.reachDrop
   }
 
   setStanding(enabled: boolean, preserveHeight = false) {
@@ -807,6 +878,8 @@ export class Ragdoll {
     this.flightBlend = this.verticalVelocity = this.landingImpact = this.turnRate = 0
     this.flightBoost = 0
     this.moveVelocity.set(0, 0, 0)
+    this.previousPlatformDelta.set(0, 0, 0)
+    this.reachDrop = 0
     this.animation.resetFeet()
     this.parts.forEach(({ body }) => {
       body.setBodyType(enabled ? RAPIER.RigidBodyType.KinematicPositionBased : RAPIER.RigidBodyType.Dynamic, true)
@@ -854,7 +927,9 @@ export class Ragdoll {
       if (this.airborne && link.child.mesh.userData.partId === 'neck') this.applyHeadPose(link.parent.targetRotation)
       this.animateLink(link)
     }
-    if (!this.airborne && !this.recovery && this.sitBlend < .12) this.plantFeet()
+    if (!this.airborne && !this.recovery && this.sitBlend < .12) {
+      this.legs.forEach((leg, index) => leg.solve(this.animation.feet[index], this.heading))
+    }
   }
 
   private animateLink({ parent, child, anchor1, anchor2, axis }: PoseLink) {
@@ -869,62 +944,6 @@ export class Ragdoll {
     child.targetRotation.copy(parent.targetRotation).multiply(this.q1)
     child.targetPosition.copy(anchor1).applyQuaternion(parent.targetRotation).add(parent.targetPosition)
       .sub(this.position.copy(anchor2).applyQuaternion(child.targetRotation))
-  }
-
-  private plantFeet() {
-    for (let i = 0; i < this.legChains.length; i++) {
-      if (this.animation.feet[i].swinging) continue
-      const chain = this.legChains[i]
-      const thigh = chain[0].child.mesh.userData.partId as string
-      const shin = chain[1].child.mesh.userData.partId as string
-      const ankle = chain[2].child.mesh.userData.partId as string
-      const foot = chain[3].child
-      const footId = foot.mesh.userData.partId as string
-      const sole = foot.mesh.getObjectByName('boot-sole') as THREE.Mesh
-      const vertices = sole.geometry.getAttribute('position')
-      const hipTarget = this.ballTargets.get(thigh)!
-      const ankleTarget = this.ballTargets.get(ankle)!
-      let hip = hipTarget.x, knee = this.hingeTargets.get(shin) ?? 0
-      const solePitch = hip + knee + ankleTarget.x + (this.hingeTargets.get(footId) ?? 0)
-      const pose = (h: number, k: number) => {
-        hipTarget.x = h
-        this.hingeTargets.set(shin, k)
-        const pitch = solePitch - h - k
-        ankleTarget.x = THREE.MathUtils.clamp(pitch * .35, -.3, .3)
-        this.hingeTargets.set(footId, THREE.MathUtils.clamp(pitch - ankleTarget.x, -.65, .75))
-        for (const link of chain) this.animateLink(link)
-      }
-      // Resolve the final sole against the support plane after torso motion and
-      // joint smoothing. Adjust the leg joints so the whole chain stays connected.
-      for (let iteration = 0; iteration < 10; iteration++) {
-        const height = this.sampleGround(foot.targetPosition, this.contactNormal)
-        const surfaceX = foot.targetPosition.x, surfaceZ = foot.targetPosition.z
-        const clearance = () => {
-          this.inverseRotation.copy(foot.targetRotation).invert()
-          this.rotation.copy(this.contactNormal).applyQuaternion(this.inverseRotation)
-          let minimum = Infinity
-          for (let vertex = 0; vertex < vertices.count; vertex++) {
-            const projection = (vertices.getX(vertex) + sole.position.x) * this.rotation.x
-              + (vertices.getY(vertex) + sole.position.y) * this.rotation.y
-              + (vertices.getZ(vertex) + sole.position.z) * this.rotation.z
-            minimum = Math.min(minimum, projection)
-          }
-          return (minimum + (foot.targetPosition.y - height) * this.contactNormal.y
-            + (foot.targetPosition.x - surfaceX) * this.contactNormal.x
-            + (foot.targetPosition.z - surfaceZ) * this.contactNormal.z) / this.contactNormal.y
-        }
-        const gap = clearance() - .002
-        if (Math.abs(gap) < .003) break
-        pose(hip + .005, knee)
-        const hipGradient = (clearance() - .002 - gap) / .005
-        pose(hip, knee + .005)
-        const kneeGradient = (clearance() - .002 - gap) / .005
-        const correction = -gap / (hipGradient ** 2 + kneeGradient ** 2 + .0001)
-        hip = THREE.MathUtils.clamp(hip + THREE.MathUtils.clamp(correction * hipGradient, -.15, .15), -1.55, 1.55)
-        knee = THREE.MathUtils.clamp(knee + THREE.MathUtils.clamp(correction * kneeGradient, -.15, .15), 0, 2.45)
-        pose(hip, knee)
-      }
-    }
   }
 
   private isSupportContact(normal: RAPIER.Vector) {
@@ -1229,9 +1248,7 @@ export class Ragdoll {
       body.resetTorques(false)
       body.resetForces(false)
     })
-    // Grounded animation uses sampled support; it doesn't depend on solver impulses.
-    this.footContacts.fill(true)
-    this.updatePose(dt)
+    this.updatePose(dt, contactFilter)
     if (this.standing) {
       this.animateBodies()
       this.sweepForFlightDestruction(dt)
@@ -1279,6 +1296,7 @@ export class Ragdoll {
   }
 
   dispose() {
+    this.world.removeCharacterController(this.controller)
     this.disposeAppearance()
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()

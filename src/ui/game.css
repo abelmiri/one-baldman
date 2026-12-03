@@ -16,11 +16,17 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
-button, summary { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button, summary {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
 button {
   color: inherit;
   font: inherit;
-  user-select: none;
   border: 1px solid var(--line);
   background: var(--glass);
   border-radius: 12px;
@@ -36,7 +42,7 @@ kbd {
   direction: ltr;
 }
 
-.game-shell { position: fixed; inset: 0; isolation: isolate; }
+.game-shell { position: fixed; inset: 0; isolation: isolate; touch-action: none; }
 .game-world, .canvas-host, .game-interface { position: absolute; inset: 0; }
 .scene-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
 .game-interface { pointer-events: none; }
@@ -213,6 +219,7 @@ kbd {
   max-height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
+  touch-action: manipulation;
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -315,6 +322,7 @@ kbd {
   .move-backward { grid-area: 3 / 2; }
 }
 @media (pointer: coarse) {
+  button:enabled:active, summary:active { filter: brightness(1.2); }
   .keyboard-guide { display: none; }
   .touch-guide { display: block; }
 }

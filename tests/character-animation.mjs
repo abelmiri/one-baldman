@@ -23,26 +23,31 @@ for (const fps of [30, 60, 120]) {
   assert(animation.feet.every(f => !f.swinging), 'idle must not step')
   velocity.z = 2.4
   const starts = []
-  let firstStep = Infinity, clearance = 0
+  let firstStep = Infinity, clearance = 0, shoulder = 0
   for (let i = 0; i < fps * 5; i++) {
     const previous = animation.feet.map(f => ({swinging: f.swinging, position: f.position.clone()}))
     step()
+    shoulder = Math.max(shoulder, Math.abs(animation.left.shoulder), Math.abs(animation.right.shoulder))
     assert(animation.feet.filter(f => f.swinging).length <= 1, 'walking lost double-support constraint')
     animation.feet.forEach((f, side) => {
       if (f.swinging && !previous[side].swinging) {
+        if (previous[1 - side].swinging) {
+          assert(f.position.distanceTo(previous[side].position) < 1e-8, 'walking foot lifted in the touchdown sample')
+        }
         firstStep = Math.min(firstStep, i * dt)
         starts.push(side)
       }
       if (!f.swinging && !previous[side].swinging) {
         assert(f.position.distanceTo(previous[side].position) < 1e-8, 'planted target slid')
       }
-      clearance = Math.max(clearance, f.position.y - .265)
+      clearance = Math.max(clearance, f.position.y - .04)
     })
   }
   assert(firstStep < .2, 'start dragged both feet before stepping')
-  assert(starts.length >= 8 && starts.length <= 12, 'walking cadence does not match speed and stride distance')
+  assert(starts.length >= 13 && starts.length <= 18, 'walking cadence does not match the shorter planted stride')
   assert(starts.every((side, i) => i === 0 || side !== starts[i - 1]), 'feet did not alternate')
-  assert(clearance > .09, 'swing foot did not clear the ground')
+  assert(clearance > .20, 'walk lost its early swing clearance')
+  assert(shoulder > .40, 'walk lost the shoulder counter-swing during a stride')
   velocity.set(0, 0, 0)
   for (let i = 0; i < fps * 3; i++) step()
   assert(animation.feet.every(f => !f.swinging), 'stopping left a foot in midair')
@@ -51,7 +56,7 @@ for (const fps of [30, 60, 120]) {
   velocity.z = 2.4
   for (let i = 0; i < fps; i++) step([false, false])
   assert(animation.feet.every(f => !f.swinging), 'step began without a supporting contact')
-  results.push({fps, steps: starts.length, firstStep, clearance})
+  results.push({fps, steps: starts.length, firstStep, clearance, shoulder})
 }
 
 const runningResults = []
@@ -61,7 +66,7 @@ for (const fps of [30, 60, 120]) {
   const velocity = new THREE.Vector3(0, 0, 6.40332)
   const dt = 1 / fps
   const starts = []
-  let clearance = 0, knee = 0, airborne = 0, steadyRun = false
+  let clearance = 0, knee = 0, steadyRun = false
   const step = running => {
     const previous = animation.feet.map(f => ({ initialized: f.initialized, swinging: f.swinging, position: f.position.clone() }))
     pelvis.addScaledVector(velocity, dt)
@@ -77,13 +82,18 @@ for (const fps of [30, 60, 120]) {
         assert(pose.knee > 1.4, 'running recovery locked the knee on a long stride')
         if (foot.progress > .55) assert(pose.hip < -.7, 'running knee drive did not bring the thigh forward')
       }
-      if (foot.swinging && !previous[side].swinging) starts.push(side)
+      if (foot.swinging && !previous[side].swinging) {
+        if (previous[1 - side].swinging) {
+          assert(foot.position.distanceTo(previous[side].position) < 1e-8, 'outgoing foot lifted in the touchdown sample')
+        }
+        starts.push(side)
+      }
       if (previous[side].initialized && !foot.swinging && !previous[side].swinging) {
         assert(foot.position.distanceTo(previous[side].position) < 1e-8, 'running support foot slid')
       }
-      clearance = Math.max(clearance, foot.position.y - .265)
+      clearance = Math.max(clearance, foot.position.y - .04)
     })
-    if (animation.feet.every(f => f.swinging)) airborne++
+    assert(animation.feet.filter(f => f.swinging).length <= 1, 'running swung both feet at once')
   }
   for (let i = 0; i < fps * 6; i++) {
     steadyRun = i >= fps
@@ -91,18 +101,23 @@ for (const fps of [30, 60, 120]) {
   }
   steadyRun = false
   assert(starts.every((side, i) => !i || side !== starts[i - 1]), 'running steps did not alternate')
-  assert(starts.length >= 8 && starts.length <= 12, 'running cadence does not match ground speed and doubled stride')
+  assert(starts.length >= 24 && starts.length <= 34, 'running cadence does not keep pace with ground speed')
   assert(clearance > .40 && knee > 1.9, 'run lost the reference heel fold and high knee')
-  assert(airborne > 0, 'run has no airborne recovery')
   assert(animation.pitch > .2 && animation.left.elbow < -1, 'run lost the forward lean and bent elbows')
   const runSteps = starts.length
-  velocity.z = 2.4
-  for (let i = 0; i < fps; i++) step(false)
+  for (let i = 0; i < fps * 2; i++) {
+    // Toggle the run input during both stance and swing, with a continuous
+    // change in actual movement speed.
+    const sprint = Math.floor(i / (fps * .35)) % 2 === 1
+    velocity.z = THREE.MathUtils.damp(velocity.z, sprint ? 6.40332 : 2.4, 8, dt)
+    step(sprint)
+  }
+  assert(starts.every((side, i) => !i || side !== starts[i - 1]), 'feet lost alternating order across gait transitions')
   velocity.set(0, 0, 0)
   for (let i = 0; i < fps * 3; i++) step(false)
   assert(animation.feet.every(f => !f.swinging), 'run-to-idle left a suspended foot')
   assert(Math.abs(animation.left.shoulder) < .02 && Math.abs(animation.right.shoulder) < .02, 'run-to-idle arms did not settle')
-  runningResults.push({ fps, steps: runSteps, clearance, knee, airborne })
+  runningResults.push({ fps, steps: runSteps, clearance, knee })
 }
 
 // Direction is relative to the facing, including when the camera turns.
@@ -132,7 +147,7 @@ for (const fps of [30, 60, 120]) {
             if (previous[side].initialized && !foot.swinging && !previous[side].swinging) {
               assert(foot.position.distanceTo(previous[side].position) < 1e-8, `${name}: support foot slid`)
             }
-            clearance = Math.max(clearance, foot.position.y - .265)
+            clearance = Math.max(clearance, foot.position.y - .04)
           })
         }
         for (let i = 0; i < fps * 5; i++) step()
