@@ -1,10 +1,11 @@
 // Run: node --experimental-strip-types tests/building-support.mjs
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { breakWeakBuildingConnections } from '../src/BuildingSupport.ts'
-import { carve } from '../src/LaserCarving.ts'
-import { buildingShell } from '../src/BuildingShell.ts'
-import { connectedGroups, laserPlanes, laserSolid, solidsTouch, subtractLaser } from '../src/LaserGeometry.ts'
+import { breakWeakBuildingConnections } from '../src/game/destruction/BuildingSupport.ts'
+import { buildingFragments, MAX_BUILDING_FRAGMENTS, splitBuildingDebris } from '../src/game/destruction/BuildingFragments.ts'
+import { carve } from '../src/game/destruction/LaserCarving.ts'
+import { buildingShell } from '../src/game/world/BuildingShell.ts'
+import { connectedGroups, laserPlanes, laserSolid, solidsTouch, subtractLaser } from '../src/game/destruction/LaserGeometry.ts'
 
 const color = new THREE.Color('#b97b59')
 const box = (w, h, d, x, y, z = 0) => {
@@ -20,6 +21,15 @@ const hole = carve({ ...input, shots: [{ point: new THREE.Vector3(0, 2, -2), dir
 assert.equal(hole.groups.length, 1, 'a small hole collapsed the building')
 assert(hole.groupInfo[0].grounded)
 
+// Both faces belong to the same building and are within the old cut's reach.
+const front = box(6, 4, .2, 0, 2, 0)
+const rear = box(6, 4, .2, 0, 2, .30)
+const surface = carve({ ...input, solids: [front, rear], shots: [{
+  point: new THREE.Vector3(0, 2, -.1), direction: axis, radius: .4, depth: .62, surfaceNormal: axis.clone().negate(),
+}] })
+assert(surface.solids.includes(1), 'surface laser changed the wall behind its first hit')
+assert(!surface.solids.includes(0), 'surface laser did not mark the struck wall')
+
 // Leave a real material bridge at the right edge, without completing the cut.
 const shots = []
 for (let x = -2.16; x < 1.81; x += .24) shots.push({ point: new THREE.Vector3(x, 2, -2), direction: axis })
@@ -33,7 +43,8 @@ assert(broken.reduce((sum, cell) => sum + cell.volume, 0) < cut.reduce((sum, cel
 assert(groups[0].every(a => groups[1].every(b => !solidsTouch(a, b))), 'fracture gap still transmits support')
 assert.deepEqual(breakWeakBuildingConnections(broken, connections), broken, 'an already fractured neck kept eroding')
 const worker = carve({ ...input, shots })
-assert.equal(worker.groups.length, groups.length, 'worker and direct cuts disagree about detachment')
+assert.equal(worker.groups.length, buildingFragments(groups, shots.map(shot => shot.point), MAX_BUILDING_FRAGMENTS, false).length,
+  'worker and direct cuts disagree about detachment')
 assert(worker.groupInfo.some(group => !group.grounded), 'worker did not release the upper fragment')
 
 // Load can travel through several attachments. Each is weak alone, but their
@@ -64,7 +75,7 @@ const failingPier = box(.2, 2, .2, 0, 1.5)
 const structure = [foundation, failingPier, ...shell]
 assert.equal(connectedGroups(structure, new Map()).length, 1, 'collapse fixture was already detached')
 const debris = breakWeakBuildingConnections(structure, new Map())
-const rubble = connectedGroups(debris, new Map())
+const rubble = buildingFragments(connectedGroups(debris, new Map()), [], MAX_BUILDING_FRAGMENTS, false)
 const released = rubble.filter(group => group.every(cell => cell.bounds.min.y > .08))
 assert(released.length > 8, 'failed walls and floors remained one rigid shell')
 assert(rubble.some(group => group.some(cell => cell.bounds.min.y <= .08 && cell.volume > foundation.volume * .8)),
@@ -81,7 +92,7 @@ const collapsedWorker = carve({ ...input, solids: structure, shots: [] })
 assert.equal(collapsedWorker.groups.length, rubble.length, 'worker and direct collapse differ')
 assert(collapsedWorker.groupInfo.filter(group => !group.grounded).length === released.length,
   'collapsed panels were not prepared as dynamic debris')
-assert(connectedGroups(breakWeakBuildingConnections(shell, new Map()), new Map()).length > 8,
+assert(carve({ ...input, solids: shell, shots: [] }).groups.length > 8,
   'a completely unsupported shell bypassed fracture')
 const fallingShell = carve({ ...input, solids: shell, moving: true, shots: [] })
 assert.equal(fallingShell.groups.length, 1, 'moving debris was fractured again on an unrelated cut')
@@ -95,7 +106,7 @@ const verifyFacade = cells => {
   let interior = 0
   for (const cell of cells) for (const [i, face] of cell.faces.entries()) {
     const surface = painted.planes.findIndex(plane => plane.normal.dot(cell.planes[i].normal) > .999999
-      && Math.abs(cell.planes[i].constant - plane.constant - .02) < 1e-5)
+      && Math.abs(cell.planes[i].constant - plane.constant) < 1e-5)
     if (surface >= 0) {
       assert(face.color.equals(painted.faces[surface].color), 'collapse recolored an exterior face')
       seen.add(surface)
@@ -107,24 +118,39 @@ const verifyFacade = cells => {
   assert.equal(seen.size, painted.faces.length, 'collapse lost a painted side')
   assert(interior > 0, 'fixture did not create new fracture faces')
 }
-verifyFacade(breakWeakBuildingConnections([painted], new Map()))
+verifyFacade(splitBuildingDebris([[painted]], [], MAX_BUILDING_FRAGMENTS).flat())
 const paintedWorker = carve({ ...input, solids: [painted], shots: [] })
 verifyFacade(paintedWorker.solids.map(cell => typeof cell === 'number' ? painted : cell))
 
-// Compact city houses use larger pieces, rather than the dense large-building grid.
-for (const [w, h, d, previousCount] of [[18, 8, 16, 74], [20, 10, 20, 113]]) {
+// Unsupported compact city houses split into a bounded number of panels.
+for (const [w, h, d] of [[18, 8, 16], [20, 10, 20]]) {
   const house = buildingShell(w, h, d, true).map(cell =>
     box(cell.w, cell.h, cell.d, cell.x, cell.y + h / 2 + 3, cell.z))
   const graph = new Map()
   const pieces = breakWeakBuildingConnections(house, graph)
-  const groups = connectedGroups(pieces, graph)
+  const groups = buildingFragments(connectedGroups(pieces, graph), [], MAX_BUILDING_FRAGMENTS, false)
   assert(groups.length > 8, 'compact building fell as a single rigid shell')
-  assert(groups.length < previousCount * .65, 'compact building still creates excessive fracture panels')
-  assert(pieces.reduce((sum, cell) => sum + cell.volume, 0) > house.reduce((sum, cell) => sum + cell.volume, 0) * .75,
+  assert(groups.length <= MAX_BUILDING_FRAGMENTS, 'compact building still creates excessive fracture panels')
+  assert(groups.flat().reduce((sum, cell) => sum + cell.volume, 0) > house.reduce((sum, cell) => sum + cell.volume, 0) * .75,
     'coarser fracture erased the building material')
   const worker = carve({ kind: 'building', moving: false, visible: false, solids: house, shots: [] })
   assert.equal(worker.groups.length, groups.length, 'compact worker/direct fracture counts differ')
 }
+
+const large = box(160, 30, 100, 0, 30)
+const impact = new THREE.Vector3(-70, 20, -48)
+const bounded = carve({ ...input, solids: [large], shots: [], shatterAt: impact })
+assert.equal(bounded.groups.length, MAX_BUILDING_FRAGMENTS, 'large collapse exceeded or failed to exercise its fragment budget')
+assert(bounded.physics.every(group => group.filter(Boolean).length <= 8), 'moving rubble exceeded its collider budget')
+const detail = bounded.localSolids.map((cells, i) => ({
+  distance: impact.distanceTo(new THREE.Vector3().fromArray(bounded.groupInfo[i].center)),
+  volume: cells.reduce((sum, cell) => sum + cell.volume, 0),
+})).sort((a, b) => a.distance - b.distance)
+const volume = batch => batch.reduce((sum, cell) => sum + cell.volume, 0)
+assert(volume(detail.slice(-8)) > 4 * volume(detail.slice(0, 8)), 'distant debris was as fine as the pieces at the impact')
+const recut = carve({ ...input, solids: [front, rear], shots: [], moving: true, visible: true, fragmentLimit: 1 })
+assert.equal(recut.groups.length, 1, 'a moving fragment split after spending the last available slot')
+assert.equal(recut.groups[0].length, 2, 'the cap discarded remaining material')
 
 console.log(JSON.stringify({ passed: true, partialHoleStable: true, weakBridgeBreaks: true, fractureRemovesMaterial: true,
   parallelSupports: true, workerParity: true, collapsePanels: released.length, facadeColorsPreserved: true }))

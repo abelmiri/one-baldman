@@ -5,7 +5,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { Ragdoll } = await import('/src/Ragdoll.ts');
+    const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const world = new R.World({ x: 0, y: -9.81, z: 0 });
     world.createCollider(R.ColliderDesc.cuboid(100, .1, 100).setTranslation(0, -.06, 0));

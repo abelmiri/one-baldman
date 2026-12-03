@@ -8,7 +8,7 @@ async page => {
     mobile.on('pageerror',error=>errors.push(error.message));
     const assert=(condition,message)=>{if(!condition)throw Error(message)};
     let releaseEngine;
-    await mobile.route('**/src/ClothLab.ts*', async route => {
+    await mobile.route('**/src/game/ClothLab.ts*', async route => {
       await new Promise(resolve=>releaseEngine=resolve);
       await route.continue();
     });
@@ -72,8 +72,14 @@ async page => {
     await mobile.screenshot({path:'output/playwright/optimization-landscape.png'});
     const sizes=await mobile.locator('.touch-movement button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect();return{width:r.width,height:r.height,x:r.x,y:r.y}}));
     assert(sizes.every(b=>b.width>=44&&b.height>=44&&b.x>=0&&b.y>=0&&b.x+b.width<=844&&b.y+b.height<=390),'touch targets clipped');
+    await mobile.getByRole('button',{name:'باز کردن نقشهٔ شهر'}).tap();
+    const back = mobile.getByRole('button',{name:'بازگشت به شخصیت'});
+    await back.waitFor();
+    assert(await mobile.evaluate(() => uiLab.cameraView === 'city' && !uiLab.touchFlight && !uiLab.touchDirections.size),'city view retained character input');
+    await back.tap();
+    await mobile.getByRole('button',{name:'باز کردن نقشهٔ شهر'}).waitFor();
     assert(errors.length===0,'browser errors: '+errors.join('; '));
-    return {passed:true,loadingBeforeEngine:true,multitouch:held,touchReleased:released,touchLaser:true,touchLandingReleasesInput:true,touchReleaseRecovery:true,pause:true,focusTrap:true,landscapeTargets:sizes,errors};
+    return {passed:true,loadingBeforeEngine:true,multitouch:held,touchReleased:released,touchLaser:true,touchLandingReleasesInput:true,touchReleaseRecovery:true,pause:true,focusTrap:true,landscapeTargets:sizes,map:true,errors};
   } finally {
     await context.close();
     await page.bringToFront();

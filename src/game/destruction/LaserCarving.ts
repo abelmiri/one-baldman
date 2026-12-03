@@ -1,20 +1,37 @@
 import * as THREE from 'three'
 import { connectedGroups, laserPlanes, solidGeometry, subtractLaser, translatedSolid, type LaserSolid, type SolidConnections } from './LaserGeometry.ts'
 import { breakWeakBuildingConnections } from './BuildingSupport.ts'
+import { buildingFragments, fragmentConnections, MAX_BUILDING_FRAGMENTS, splitBuildingDebris } from './BuildingFragments.ts'
 
+export type CarveShot = {
+  point: THREE.Vector3; direction: THREE.Vector3; radius?: number; depth?: number; surfaceNormal?: THREE.Vector3
+}
 export type CarveInput = {
-  solids: LaserSolid[]; shots: { point: THREE.Vector3; direction: THREE.Vector3; radius?: number; depth?: number }[]
+  solids: LaserSolid[]; shots: CarveShot[]
   kind: 'building' | 'tree' | 'car'; moving: boolean; visible: boolean
   parts?: { positions: Float32Array; matrix: number[]; color: number[] }[]
   connections?: SolidConnections
+  fragmentLimit?: number
+  shatterAt?: THREE.Vector3
 }
 export type ConvexMeshData = { vertices: Float32Array; indices: Uint32Array }
+const MAX_RUBBLE_COLLIDERS = 8
 export type CarveOutput = {
   solids: (number | LaserSolid)[]; groups: number[][]; edges: Uint32Array
   geometry: { position: Float32Array; color: Float32Array; normal: Float32Array; sphere: { center: number[]; radius: number } }[]
   localSolids: (LaserSolid[] | null)[]
-  physics: ConvexMeshData[][]
+  physics: (ConvexMeshData | null)[][]
   groupInfo: { center: number[]; grounded: boolean; preserve: boolean; edges: Uint32Array }[]
+}
+
+export function collisionCells(solids: LaserSolid[], kind: CarveInput['kind'], moving: boolean) {
+  const largest = solids.reduce((a, b) => a.volume > b.volume ? a : b)
+  const cells = solids.filter(cell => cell.volume >= .003 || cell === largest)
+  if (kind === 'building' && moving && cells.length > MAX_RUBBLE_COLLIDERS) {
+    cells.sort((a, b) => b.volume - a.volume)
+    cells.length = MAX_RUBBLE_COLLIDERS
+  }
+  return cells
 }
 
 /** Structured cloning preserves shared vertices but not Three.js prototypes. */
@@ -34,20 +51,42 @@ export function reviveSolid(cell: LaserSolid) {
   return cell
 }
 
+export function shotCutter({ point, direction, radius, depth, surfaceNormal }: CarveShot) {
+  const planes = laserPlanes(point, direction, radius ?? .22)
+  if (depth !== undefined) {
+    const axis = direction.clone().normalize()
+    // Bound the travel distance as well as the surface layer so a glancing
+    // hit cannot sweep an extended trench along the facade.
+    planes.push(new THREE.Plane(axis, -axis.dot(point) - depth))
+    if (surfaceNormal && axis.dot(surfaceNormal) > -.9999) {
+      const inward = surfaceNormal.clone().negate()
+      planes.push(new THREE.Plane(inward, -inward.dot(point) - depth))
+    }
+  }
+  return (cell: LaserSolid) => {
+    // A laser burns only the struck face and coplanar pieces of the same
+    // surface. A nearby wall behind it must keep its own intact collision.
+    if (surfaceNormal && !cell.planes.some(plane =>
+      plane.normal.dot(surfaceNormal) > .9 && Math.abs(plane.distanceToPoint(point)) <= .07)) return [cell]
+    return subtractLaser(cell, planes)
+  }
+}
+
 export function carve(input: CarveInput): CarveOutput {
   const originals = new Map(input.parts ? [] : input.solids.map((cell, i) => [cell, i]))
   let solids = input.solids
-  for (const shot of input.shots) {
-    const planes = laserPlanes(shot.point, shot.direction, shot.radius ?? .22)
-    if (shot.depth !== undefined) {
-      const axis = shot.direction.clone().normalize()
-      planes.push(new THREE.Plane(axis, -axis.dot(shot.point) - shot.depth))
-    }
-    solids = solids.flatMap(cell => subtractLaser(cell, planes))
+  for (const shot of input.shots) solids = solids.flatMap(shotCutter(shot))
+  let connections = input.connections ?? new Map<LaserSolid, Set<LaserSolid>>()
+  if (input.kind === 'building' && !input.moving && !input.shatterAt) solids = breakWeakBuildingConnections(solids, connections)
+  const components = input.shatterAt ? [solids] : connectedGroups(solids, connections)
+  const limit = input.fragmentLimit ?? MAX_BUILDING_FRAGMENTS
+  const groups = input.shatterAt ? splitBuildingDebris(components, [input.shatterAt], limit)
+    : input.kind === 'building' ? buildingFragments(components, input.shots.map(shot => shot.point), limit, input.moving)
+      : components
+  if (groups !== components) {
+    solids = groups.flat()
+    connections = fragmentConnections(groups, connections)
   }
-  const connections = input.connections ?? new Map<LaserSolid, Set<LaserSolid>>()
-  if (input.kind === 'building' && !input.moving) solids = breakWeakBuildingConnections(solids, connections)
-  const groups = connectedGroups(solids, connections)
   const indices = new Map(solids.map((cell, i) => [cell, i]))
   const edges: number[] = []
   for (const [cell, neighbors] of connections) for (const other of neighbors) {
@@ -57,7 +96,7 @@ export function carve(input: CarveInput): CarveOutput {
   const localSolids: (LaserSolid[] | null)[] = []
   const groupInfo: CarveOutput['groupInfo'] = []
   const geometry = groups.map(cells => {
-    const grounded = !input.moving && input.kind !== 'car' && cells.some(cell => cell.bounds.min.y <= .08)
+    const grounded = !input.shatterAt && !input.moving && input.kind !== 'car' && cells.some(cell => cell.bounds.min.y <= .08)
     const preserve = groups.length === 1 && input.visible && (grounded || input.moving)
     const center = new THREE.Vector3()
     if (!grounded && !preserve) {
@@ -82,7 +121,11 @@ export function carve(input: CarveInput): CarveOutput {
     mesh.dispose()
     return buffers
   })
-  const physics = groups.map((cells, i) => (localSolids[i] ?? cells).map(convexMeshData))
+  const physics = groups.map((cells, i) => {
+    const local = localSolids[i] ?? cells
+    const collidable = new Set(collisionCells(local, input.kind, !groupInfo[i].grounded))
+    return local.map(cell => collidable.has(cell) ? convexMeshData(cell) : null)
+  })
   return {
     solids: solids.map(cell => originals.get(cell) ?? cell),
     groups: groups.map(cells => cells.map(cell => indices.get(cell)!)),

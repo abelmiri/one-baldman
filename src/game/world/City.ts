@@ -1,9 +1,13 @@
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
 import { CityTextures, type CitySurface } from './CityTextures'
-import { LaserDestruction, type Destructible, type DestructiblePart } from './LaserDestruction'
+import { LaserDestruction, type Destructible, type DestructiblePart } from '../destruction/LaserDestruction'
 import { buildingShell, type ShellCell } from './BuildingShell'
 import { CameraOcclusion } from './CameraOcclusion'
+import {
+  CITY_SCALE, GROUND_HEIGHT, ISLAND_HALF, ISLAND_RADIUS, SHORE_HALF, SHORE_RADIUS,
+  INNER_ROAD_HALF, INNER_ROAD_RADIUS, COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, CITY_STREETS, COASTAL_CONNECTORS,
+} from './cityLayout'
 
 type Shape = 'box' | 'sphere' | 'rock' | 'cylinder' | 'cone' | 'roof' | 'dome'
 type Instance = DestructiblePart & { surface: CitySurface | null; buildingOwner?: Destructible }
@@ -11,7 +15,6 @@ type BuildingBounds = { origin: THREE.Vector3; inverseRotation: THREE.Quaternion
 type Obstacle = { center: THREE.Vector3; half: THREE.Vector3; rotation: THREE.Quaternion; inverse: THREE.Quaternion; shape: RAPIER.Shape; landing: boolean; order: number; owner?: Destructible }
 const CELL_SIZE = 12
 const RENDER_CELL_SIZE = 64
-export const CITY_SCALE = 2.25
 const cellKey = (x: number, z: number) => (x + 1024) * 2048 + z + 1024
 const C = {
   grass: '#64883b', lawn: '#719742', hedge: '#365e30', leaf: '#40752f', lime: '#729e35',
@@ -28,7 +31,8 @@ export class City {
   private batches = new Map<Shape, Instance[]>()
   private occlusion = new CameraOcclusion()
   private occlusionFragments: THREE.Mesh[] = []
-  private buildingBounds = new WeakMap<Destructible, BuildingBounds>()
+  private buildingBounds = new Map<Destructible, BuildingBounds>()
+  private treeColliders = new Map<Destructible, RAPIER.ColliderDesc[]>()
   private obstacles: Obstacle[] = []
   private obstacleCells = new Map<number, Obstacle[]>()
   private candidates: Obstacle[] = []
@@ -84,7 +88,7 @@ export class City {
         }`,
     })
     this.lamps = new THREE.MeshStandardMaterial({ color: '#ffe2a2', emissive: '#ffc569', emissiveIntensity: .35 })
-    this.route = this.roundedRoute(83, 21)
+    this.route = this.roundedRoute(INNER_ROAD_HALF, INNER_ROAD_RADIUS)
     this.terrain()
     this.streets()
     this.civicQuarter()
@@ -92,6 +96,7 @@ export class City {
     this.neighborhoods()
     this.landscaping()
     this.streetFurniture()
+    this.coastalDistricts()
     this.bridge()
     // These standalone meshes and lights are built outside the instanced transform.
     for (const object of this.root.children) {
@@ -288,37 +293,37 @@ export class City {
     ocean.rotation.x = -Math.PI / 2
     ocean.position.y = -2.2
     this.root.add(ocean)
-    const island = this.roundShape(202, 202, 33)
+    const island = this.roundShape(ISLAND_HALF * 2, ISLAND_HALF * 2, ISLAND_RADIUS)
     const land = new THREE.Mesh(this.textures.apply(new THREE.ExtrudeGeometry(island,
       { depth: 2.5, bevelEnabled: false, curveSegments: 32 }), 'grass'), this.textures.surfaceMaterial(C.grass))
     land.rotation.x = -Math.PI / 2
     land.position.y = -2.62
     land.receiveShadow = true
     this.root.add(land)
-    const coast = this.roundedRoute(99, 31)
-    for (let i = 0; i < 250; i++) {
-      const p = coast.getPointAt(i / 250)
+    const coast = this.roundedRoute(SHORE_HALF, SHORE_RADIUS)
+    for (let i = 0; i < 320; i++) {
+      const p = coast.getPointAt(i / 320)
       const size = 1 + this.rand() * 1.5
       this.put('rock', ['#a5a69a', '#bab6a3', '#8e968c'][i % 3], p.x, -1.1 + this.rand() * .4, p.z,
         size * 1.4, size, size, this.rand() * 6)
       if (i % 3 === 0) {
         const inland = p.clone().multiplyScalar(.945)
-        if (!(inland.x > 66 && inland.z > 65)) this.tree(inland.x, inland.z, .65 + this.rand() * .3)
+        if (inland.x < 90 || inland.z < 90 || Math.abs(inland.x - inland.z) > 10) this.tree(inland.x, inland.z, .65 + this.rand() * .3)
       }
     }
     // Low invisible coast guard follows the actual shoreline instead of an infinite floor.
     for (let i = 0; i < 96; i++) {
       const a = coast.getPointAt(i / 96), b = coast.getPointAt((i + 1) / 96)
-      const bridgeDistance = Math.abs(.5 * (a.x - 94) + .866 * (a.z - 89))
-      if (a.x > 70 && a.z > 70 && bridgeDistance < 5.5) continue
-      this.at((a.x + b.x) / 2, (a.z + b.z) / 2, Math.atan2(b.x - a.x, b.z - a.z), () =>
+      const midX = (a.x + b.x) / 2, midZ = (a.z + b.z) / 2
+      const bridgeDistance = Math.abs(midX - midZ) / Math.SQRT2
+      if (midX > 90 && midZ > 90 && bridgeDistance < 5.5 + a.distanceTo(b) / 2) continue
+      this.at(midX, midZ, Math.atan2(b.x - a.x, b.z - a.z), () =>
         this.obstacle(0, 35, 0, .7, 80, a.distanceTo(b) + .2))
     }
     for (let i = 0; i < 280; i++) {
-      const side = i % 4, along = this.rand() * 166 - 83, outer = 91 + this.rand() * 4
+      const side = i % 4, along = (this.rand() * 2 - 1) * (SHORE_HALF - SHORE_RADIUS), outer = SHORE_HALF - 8 + this.rand() * 4
       const x = side < 2 ? along : (side === 2 ? -outer : outer)
       const z = side < 2 ? (side === 0 ? -outer : outer) : along
-      if (x > 73 && z > 72) continue
       this.put('sphere', i % 4 ? C.lime : '#e4cc78', x, .12, z, .18, .18, .18)
     }
   }
@@ -331,8 +336,7 @@ export class City {
     road.holes.push(new THREE.Path(this.roundShape(158, 158, 15).getPoints(32).reverse()))
     this.surface(road, C.road, -.045)
     const intersections = [-42, 17, 61]
-    for (const z of [-31, 15, 57]) {
-      const start = z === 57 ? -42 : -83, end = z === 57 ? 61 : 83
+    for (const [start, z, end] of CITY_STREETS.slice(0, 3)) {
       this.box(C.stone, (start + end) / 2, -.08, z, end - start, .1, 12)
       this.box(C.road, (start + end) / 2, -.015, z, end - start, .04, 8)
       for (let x = start + 2; x < end; x += 5) {
@@ -341,7 +345,7 @@ export class City {
       }
       for (const edge of [-3.65, 3.65]) this.box(C.white, (start + end) / 2, .012, z + edge, end - start, .015, .09)
     }
-    for (const [x, start, end] of [[-42, -83, 83], [17, -31, 57], [61, 15, 83], [48, -83, -31]]) {
+    for (const [x, start, , end] of CITY_STREETS.slice(3)) {
       this.box(C.stone, x, -.07, (start + end) / 2, 12, .1, end - start)
       this.box(C.road, x, .015, (start + end) / 2, 8, .04, end - start)
       for (let z = start + 3; z < end; z += 5) {
@@ -798,11 +802,55 @@ export class City {
     }
   }
 
+  private coastalDistricts() {
+    const ring = (half: number, radius: number, width: number, color: string, y: number) => {
+      const outer = this.roundShape(half * 2 + width, half * 2 + width, radius + width / 2)
+      const inner = this.roundShape(half * 2 - width, half * 2 - width, radius - width / 2)
+      outer.holes.push(new THREE.Path(inner.getPoints(24).reverse()))
+      this.surface(outer, color, y)
+    }
+    ring(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 12, C.stone, -.07)
+    ring(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 8, C.road, -.045)
+    for (const [x1, z1, x2, z2] of COASTAL_CONNECTORS) {
+      const w = Math.abs(x2 - x1), d = Math.abs(z2 - z1)
+      const x = (x1 + x2) / 2, z = (z1 + z2) / 2
+      this.box(C.stone, x, -.07, z, w || 12, .08, d || 12)
+      this.box(C.road, x, -.015, z, w || 8, .04, d || 8)
+    }
+    const route = this.roundedRoute(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS)
+    for (let i = 0; i < 140; i++) {
+      const point = route.getPointAt(i / 140), tangent = route.getTangentAt(i / 140)
+      const junction = COASTAL_CONNECTORS.some(([x1, z1, x2, z2]) =>
+        point.x >= Math.min(x1, x2) - 6 && point.x <= Math.max(x1, x2) + 6
+        && point.z >= Math.min(z1, z2) - 6 && point.z <= Math.max(z1, z2) + 6)
+      if (!junction) this.box('#e8d59a', point.x, -.025, point.z, .16, .01, 2.8, Math.atan2(tangent.x, tangent.z))
+    }
+    // West: waterfront homes. East: a denser row of shops and apartments.
+    for (const z of [-62, -5, 23, 54]) {
+      this.house(-101, z, '#d4c3a9', '#54747a', -Math.PI / 2, 8)
+      this.tree(-109, z + 6, .8, z > 0)
+    }
+    for (const [z, floors] of [[-60, 3], [-31, 4], [-4, 2], [45, 3], [68, 2]]) {
+      this.building(101, z, 12, 12, floors, '#bda595', true)
+      this.tree(110, z + 7, .8)
+    }
+    // North: civic annex. South: a promenade with a landscaped plaza.
+    for (const x of [-65, -37, -9, 20, 72]) this.building(x, -102, 14, 11, x === -9 ? 4 : 2, '#c7bca8')
+    this.surface(this.roundShape(115, 20, 5), C.path, -.015, 26, 101)
+    for (const x of [-23, -8, 7, 22, 37, 52, 67, 82]) {
+      this.tree(x, 108, .9, true)
+      this.bench(x + 3, 104)
+      this.flowers(x, 96, 7)
+    }
+    for (const x of [-78, -63]) this.house(x, 101, '#e1c4a4', '#a96350', 0, 8)
+  }
+
   private bridge() {
-    this.at(94, 89, -Math.PI / 3, () => {
+    const corner = SHORE_HALF - SHORE_RADIUS / 4
+    this.at(corner, corner, Math.PI / 4, () => {
       this.box('#9b9788', 0, -.6, 0, 9.4, 1.3, 42)
       this.box(C.road, 0, .065, 0, 7, .08, 42)
-      this.obstacle(0, -.55, 0, 9.4, 1.2, 42)
+      this.obstacle(0, -.55, 0, 9.4, 1.2, 42, true)
       for (const x of [-4.25, 4.25]) {
         this.box(C.trim, x, .65, 0, .4, 1.3, 42)
         this.obstacle(x, .65, 0, .4, 1.3, 42)
@@ -890,12 +938,8 @@ export class City {
   }
 
   buildingAt(position: THREE.Vector3) {
-    for (const owner of this.destruction.objects) {
-      if (owner.kind !== 'building') continue
-      const cached = this.buildingBounds.get(owner)
-      if (!cached) continue
-      const local = position.clone().sub(cached.origin).applyQuaternion(cached.inverseRotation)
-      const bounds = cached.bounds
+    for (const [owner, { origin, inverseRotation, bounds }] of this.buildingBounds) {
+      const local = this.local.copy(position).sub(origin).applyQuaternion(inverseRotation)
       if (local.x > bounds.min.x + .35 && local.x < bounds.max.x - .35
         && local.z > bounds.min.z + .35 && local.z < bounds.max.z - .35
         && local.y > bounds.min.y - .18 && local.y < bounds.max.y - .35) return owner
@@ -927,8 +971,9 @@ export class City {
     this.destruction.reset(world)
     // One reusable static environment is attached to each new physics world.
     // Match the walkable pavement height so boots remain above the visible paths.
-    world.createCollider(RAPIER.ColliderDesc.cuboid(99 * CITY_SCALE, .12 * CITY_SCALE, 99 * CITY_SCALE)
-      .setTranslation(0, -.08 * CITY_SCALE, 0).setFriction(.85))
+    const groundHalfHeight = .12 * CITY_SCALE
+    world.createCollider(RAPIER.ColliderDesc.cuboid(SHORE_HALF * CITY_SCALE, groundHalfHeight, SHORE_HALF * CITY_SCALE)
+      .setTranslation(0, GROUND_HEIGHT - groundHalfHeight, 0).setFriction(.85))
     for (const { center, shape, rotation, owner } of this.obstacles) {
       if (owner?.kind === 'tree') continue
       const collider = world.createCollider(new RAPIER.ColliderDesc(shape)
@@ -937,15 +982,20 @@ export class City {
     }
     // Crown and trunk colliders follow visible tree primitives, so a beam can
     // cut branches and foliage as well as the load-bearing trunk.
-    for (const owner of this.destruction.objects) if (owner.kind === 'tree') {
-      for (const part of owner.parts) {
-        const source = part.geometry.getAttribute('position')
-        const vertices = new Float32Array(source.count * 3)
-        const point = new THREE.Vector3()
-        for (let i = 0; i < source.count; i++) point.fromBufferAttribute(source, i).applyMatrix4(part.matrix).toArray(vertices, i * 3)
-        const desc = RAPIER.ColliderDesc.convexHull(vertices)
-        if (desc) this.destruction.register(owner, world.createCollider(desc.setFriction(.8)))
+    if (!this.treeColliders.size) {
+      const point = new THREE.Vector3()
+      for (const owner of this.destruction.objects) {
+        if (owner.kind !== 'tree') continue
+        this.treeColliders.set(owner, owner.parts.map(part => {
+          const source = part.geometry.getAttribute('position')
+          const vertices = new Float32Array(source.count * 3)
+          for (let i = 0; i < source.count; i++) point.fromBufferAttribute(source, i).applyMatrix4(part.matrix).toArray(vertices, i * 3)
+          return new RAPIER.ColliderDesc(new RAPIER.ConvexPolyhedron(vertices)).setFriction(.8)
+        }))
       }
+    }
+    for (const [owner, colliders] of this.treeColliders) {
+      for (const desc of colliders) this.destruction.register(owner, world.createCollider(desc))
     }
     for (const car of this.traffic) {
       car.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased()
@@ -1001,7 +1051,7 @@ export class City {
   }
 
   groundHeightAt(position: THREE.Vector3) {
-    let height = .04 * CITY_SCALE
+    let height = GROUND_HEIGHT
     this.supportRay.origin.x = position.x
     this.supportRay.origin.y = position.y
     this.supportRay.origin.z = position.z

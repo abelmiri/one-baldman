@@ -6,53 +6,8 @@ import { clipSolid, connectedGroups, type LaserSolid, type SolidConnections } fr
 const SUPPORT_LENGTH = 20
 const FRACTURE_GAP = .04
 const EPS = 1e-6
-const DEBRIS_SIZE = 6.5
 type Contact = { area: number; plane: THREE.Plane }
 const contacts = new WeakMap<LaserSolid, WeakMap<LaserSolid, Contact>>()
-
-/** Failed floors and walls lose their joints instead of falling as a rigid shell. */
-function fractureUnsupported(solids: LaserSolid[], connections: SolidConnections): LaserSolid[] {
-  const replacements = new Map<LaserSolid, LaserSolid[]>()
-  for (const group of connectedGroups(solids, connections)) {
-    if (group.some(cell => cell.bounds.min.y <= .08)) continue
-    const bounds = new THREE.Box3()
-    let volume = 0
-    for (const cell of group) { bounds.union(cell.bounds); volume += cell.volume }
-    const size = bounds.getSize(new THREE.Vector3())
-    // Small severed pieces already make suitable debris. Keep their exact cuts.
-    if (volume < 12 || Math.max(size.x, size.y, size.z) < 8) continue
-    const span = Math.max(size.x, size.y, size.z)
-    // Compact low-rise buildings need fewer cuts: at most two panels per axis.
-    // Larger buildings keep the existing detail and bounded subdivision cost.
-    const compact = size.y <= 12 && Math.max(size.x, size.z) <= 24
-    const panelSize = Math.max(DEBRIS_SIZE, span / (compact ? 2 : 6))
-    for (const cell of group) {
-      let inset: LaserSolid | null = cell
-      for (const [faceIndex, face] of cell.planes.entries()) {
-        if (!inset) break
-        const plane = face.clone(); plane.constant += FRACTURE_GAP / 2
-        // Joint clearance moves an existing surface inward; it must retain the
-        // facade (or previous burn) color instead of charring the whole panel.
-        inset = clipSolid(inset, plane, cell.faces[faceIndex].color)
-      }
-      let pieces = inset ? [inset] : []
-      for (const axis of ['x', 'y', 'z'] as const) {
-        const normal = new THREE.Vector3(); normal[axis] = 1
-        for (let position = bounds.min[axis] + panelSize; position < bounds.max[axis]; position += panelSize) {
-          pieces = pieces.flatMap(piece => {
-            if (piece.bounds.min[axis] >= position + FRACTURE_GAP / 2
-              || piece.bounds.max[axis] <= position - FRACTURE_GAP / 2) return [piece]
-            const left = clipSolid(piece, new THREE.Plane(normal, -position + FRACTURE_GAP / 2))
-            const right = clipSolid(piece, new THREE.Plane(normal.clone().negate(), position + FRACTURE_GAP / 2))
-            return [left, right].filter((part): part is LaserSolid => part !== null)
-          })
-        }
-      }
-      replacements.set(cell, pieces)
-    }
-  }
-  return replacements.size ? solids.flatMap(cell => replacements.get(cell) ?? [cell]) : solids
-}
 
 /** Clip actual face polygons; bounding boxes overestimate diagonal laser slivers. */
 function contactBetween(a: LaserSolid, b: LaserSolid): Contact {
@@ -98,6 +53,7 @@ type Edge = { to: number; reverse: number; capacity: number }
 
 /** Route weight through all alternative attachments before declaring a neck weak. */
 export function breakWeakBuildingConnections(solids: LaserSolid[], connections: SolidConnections): LaserSolid[] {
+  if (!solids.some(cell => cell.bounds.min.y <= .08)) return solids
   connectedGroups(solids, connections)
   const count = solids.length, source = count, sink = count + 1
   const graph: Edge[][] = Array.from({ length: count + 2 }, () => [])
@@ -108,9 +64,8 @@ export function breakWeakBuildingConnections(solids: LaserSolid[], connections: 
     graph[to].push({ to: from, reverse: graph[from].length - 1, capacity: 0 })
   }
   const joints: { a: number; b: number; contact: Contact }[] = []
-  let grounded = false
   solids.forEach((cell, a) => {
-    if (cell.bounds.min.y <= .08) { add(source, a, total + 1); grounded = true }
+    if (cell.bounds.min.y <= .08) add(source, a, total + 1)
     else add(a, sink, cell.volume)
     for (const other of connections.get(cell)!) {
       const b = indices.get(other)!
@@ -121,8 +76,6 @@ export function breakWeakBuildingConnections(solids: LaserSolid[], connections: 
       add(b, a, contact.area * SUPPORT_LENGTH)
     }
   })
-  if (!grounded) return fractureUnsupported(solids, connections)
-
   const levels = new Int32Array(graph.length), cursors = new Int32Array(graph.length)
   const visit = () => {
     levels.fill(-1); levels[source] = 0
@@ -162,9 +115,8 @@ export function breakWeakBuildingConnections(solids: LaserSolid[], connections: 
     plane.copy(contact.plane).negate(); plane.constant += FRACTURE_GAP
     if (right) replacements.set(solids[b], clipSolid(right, plane))
   }
-  const fractured = solids.flatMap(cell => {
+  return solids.flatMap(cell => {
     const next = replacements.has(cell) ? replacements.get(cell)! : cell
     return next ? [next] : []
   })
-  return fractureUnsupported(fractured, connections)
 }

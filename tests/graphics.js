@@ -7,7 +7,7 @@ async page => {
   await page.locator('.scene-canvas').waitFor();
   const results = await page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
-    const { CapeSurface } = await import('/src/CapeSurface.ts');
+    const { CapeSurface } = await import('/src/game/hero/CapeSurface.ts');
     const root = document.getElementById('root');
     const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current;
     const find = f => !f ? null : f.type?.name === 'App' ? f : find(f.child) || find(f.sibling);
@@ -44,6 +44,7 @@ async page => {
     // Compare the optimized two-pass interpolation and cached waves against
     // direct 16-tap evaluation on a deformed, moving particle grid.
     const surface = new CapeSurface(19), reference = surface.geometry.clone();
+    const { count: rows, columnCount: columns } = surface;
     const previous = new Float32Array(19 * 19 * 3), current = new Float32Array(previous.length);
     for (let x = 0; x < 19; x++) for (let y = 0; y < 19; y++) {
       const i = (x * 19 + y) * 3;
@@ -53,21 +54,21 @@ async page => {
     let maxError = 0;
     for (const [alpha, time] of [[0, 0], [.37, 1.5], [1, 9]]) {
       const positions = reference.attributes.position.array;
-      for (let x = 0; x < 55; x++) for (let y = 0; y < 55; y++) {
-        const a = surface.samples[x], b = surface.samples[y];
+      for (let x = 0; x < columns; x++) for (let y = 0; y < rows; y++) {
+        const a = surface.samples[x], b = surface.samples[y * 2];
         for (let axis = 0; axis < 3; axis++) {
           let value = 0;
           for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
             const source = (a.indices[i] * 19 + b.indices[j]) * 3 + axis;
             value += (previous[source] + (current[source] - previous[source]) * alpha) * a.weights[i] * b.weights[j];
           }
-          positions[(x * 55 + y) * 3 + axis] = value;
+          positions[(x * rows + y) * 3 + axis] = value;
         }
       }
       reference.computeVertexNormals();
       const normals = reference.attributes.normal.array;
-      for (let x = 0; x < 55; x++) for (let y = 1; y < 55; y++) {
-        const u = x / 54, v = y / 54, index = x * 55 + y;
+      for (let x = 0; x < columns; x++) for (let y = 1; y < rows; y++) {
+        const u = x / (columns - 1), v = y / (rows - 1), index = x * rows + y;
         const envelope = T.MathUtils.smoothstep(v, .04, .3) * (.45 + .55 * v);
         const fold = Math.cos(u * Math.PI * 8 + .28 * Math.sin(v * 3.7)) * .038;
         const ripple = Math.sin(u * Math.PI * 6 - v * 7 + time * 1.65) * .012 * v;

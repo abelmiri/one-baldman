@@ -5,7 +5,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { Ragdoll } = await import('/src/Ragdoll.ts');
+    const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
     const assert = (condition, message) => { if (!condition) throw Error(message) };
     const results = [];
     const fixture = (gravity = -9.8) => {

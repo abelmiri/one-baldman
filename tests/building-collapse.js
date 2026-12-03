@@ -5,8 +5,8 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { LaserDestruction } = await import('/src/LaserDestruction.ts');
-    const { buildingShell } = await import('/src/BuildingShell.ts');
+    const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
+    const { buildingShell } = await import('/src/game/world/BuildingShell.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const results = {};
     for (const worker of [false, true]) {

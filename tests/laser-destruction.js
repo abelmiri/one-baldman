@@ -5,7 +5,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { LaserDestruction } = await import('/src/LaserDestruction.ts');
+    const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const root = document.getElementById('root');
     const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current;

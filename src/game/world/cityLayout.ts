@@ -1,0 +1,26 @@
+export const CITY_SCALE = 2.25
+export const GROUND_HEIGHT = .04 * CITY_SCALE
+const AREA_MULTIPLIER = 2
+const shorelineScale = Math.sqrt(AREA_MULTIPLIER)
+
+export const ISLAND_HALF = 101 * shorelineScale
+export const ISLAND_RADIUS = 33 * shorelineScale
+export const SHORE_HALF = 99 * shorelineScale
+export const SHORE_RADIUS = 31 * shorelineScale
+export const INNER_ROAD_HALF = 83
+export const INNER_ROAD_RADIUS = 21
+export const COASTAL_ROAD_HALF = 118
+export const COASTAL_ROAD_RADIUS = 30
+
+// Each line stores x1, z1, x2 and z2 in city layout coordinates.
+export const CITY_STREETS = [
+  [-83, -31, 83, -31], [-83, 15, 83, 15], [-42, 57, 61, 57],
+  [-42, -83, -42, 83], [17, -31, 17, 57], [61, 15, 61, 83], [48, -83, 48, -31],
+] as const
+
+export const COASTAL_CONNECTORS = [
+  [-COASTAL_ROAD_HALF, -31, -INNER_ROAD_HALF, -31],
+  [INNER_ROAD_HALF, 15, COASTAL_ROAD_HALF, 15],
+  [48, -COASTAL_ROAD_HALF, 48, -INNER_ROAD_HALF],
+  [-42, INNER_ROAD_HALF, -42, COASTAL_ROAD_HALF],
+] as const

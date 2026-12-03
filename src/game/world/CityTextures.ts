@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import atlasUrl from './assets/city-surfaces.webp'
+import atlasUrl from '../../assets/city-surfaces.webp'
 
 export type CitySurface = 'asphalt' | 'grass' | 'paving' | 'plaster'
 const SURFACES: Record<CitySurface, [number, number, number]> = {

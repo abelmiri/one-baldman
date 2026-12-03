@@ -1,6 +1,6 @@
 // Run: node --experimental-strip-types tests/building-shell.mjs
 import assert from 'node:assert/strict'
-import { buildingShell } from '../src/BuildingShell.ts'
+import { buildingShell } from '../src/game/world/BuildingShell.ts'
 
 const cells = buildingShell(15, 12.2, 11)
 const contains = (x, y, z) => cells.some(c => Math.abs(x - c.x) < c.w / 2 - 1e-6

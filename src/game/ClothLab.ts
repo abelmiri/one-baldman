@@ -1,21 +1,27 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import RAPIER from '@dimforge/rapier3d'
-import { Ragdoll } from './Ragdoll'
-import { City, CITY_SCALE } from './City'
-import { HeatVision } from './HeatVision'
-import { CapeSurface } from './CapeSurface'
-import { CapeMotion } from './CapeMotion'
-import { ImpactDust } from './ImpactDust'
-import { WindEffect } from './WindEffect'
-import { BlowEffect, BLOW_RANGE } from './BlowEffect'
+import { Ragdoll } from './hero/Ragdoll'
+import { City } from './world/City'
+import { CITY_SCALE, ISLAND_HALF } from './world/cityLayout'
+import { HeatVision } from './effects/HeatVision'
+import { CapeSurface } from './hero/CapeSurface'
+import { CapeMotion } from './hero/CapeMotion'
+import { ImpactDust } from './effects/ImpactDust'
+import { WindEffect } from './effects/WindEffect'
+import { BlowEffect, BLOW_RANGE } from './effects/BlowEffect'
 import { GameAudio } from './GameAudio'
-import { ImpactShake } from './ImpactShake'
+import { LaserCharge } from './LaserCharge'
+import { ImpactShake } from './effects/ImpactShake'
 
 export type Mode = 'cape' | 'falling'
 export type MovementDirection = 'forward' | 'backward' | 'left' | 'right'
 export type CameraView = 'city' | 'player'
-export type FlightTelemetry = { state: 'grounded' | 'flying' | 'landing' | 'released' | 'recovering'; altitude: number; speed: number; x: number; z: number; heading: number }
+export type FlightTelemetry = {
+  state: 'grounded' | 'flying' | 'landing' | 'released' | 'recovering'
+  altitude: number; speed: number; x: number; z: number; heading: number
+  laserCharge: number; laserCooling: boolean; laserFiring: boolean
+}
 export type Settings = {
   mode: Mode
   wind: number
@@ -38,7 +44,7 @@ const CAPE_COLLISION_GROUPS = 0x0002000b
 // Fixed 120 Hz physics; rendering interpolates on every display refresh.
 const STEP = 1 / 120
 const MAX_STEPS_PER_FRAME = 4
-const MAX_RENDER_PIXELS = 3_000_000
+const CITY_WORLD_HALF = ISLAND_HALF * CITY_SCALE
 const CAMERA_ROTATE_SPEED = 1.35
 const CAMERA_SHOULDER_OFFSET = 1.4
 const CAMERA_DEFAULT_ZOOM = 1.2
@@ -79,6 +85,9 @@ function capeDescription() {
 export class ClothLab {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
+  private sky = new THREE.Color('#a9d5d9')
+  private fog = new THREE.Fog(this.sky, 450, 1100)
+  private touchDevice = window.matchMedia('(pointer: coarse)').matches
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 1600)
   private city: City
   private cameraView: CameraView = 'player'
@@ -118,6 +127,7 @@ export class ClothLab {
   private flightFrom = new THREE.Vector3()
   private flightTo = new THREE.Vector3()
   private heatVision: HeatVision
+  private laserCharge = new LaserCharge()
   private impactDust: ImpactDust
   private windEffect: WindEffect
   private blowEffect: BlowEffect
@@ -145,7 +155,7 @@ export class ClothLab {
     private onTelemetry: (telemetry: FlightTelemetry) => void = () => {},
     private onPointerUnlock: () => void = () => {}) {
     this.settings = { ...settings }
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
+    this.renderer = new THREE.WebGLRenderer({ antialias: !this.touchDevice, alpha: false, powerPreference: 'high-performance' })
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = .95
@@ -167,18 +177,18 @@ export class ClothLab {
     this.controls.target.set(0, 0, 0)
     this.controls.addEventListener('change', this.invalidate)
 
-    this.scene.background = new THREE.Color('#a9d5d9')
-    this.scene.fog = new THREE.Fog('#a9d5d9', 450, 1100)
+    this.scene.background = this.sky
+    this.scene.fog = this.fog
     this.scene.add(this.ambient)
     const key = this.keyLight
     key.position.set(-75, 140, 65)
     key.castShadow = true
-    key.shadow.mapSize.set(2048, 2048)
+    const shadowSize = this.touchDevice ? 1024 : 2048
+    key.shadow.mapSize.set(shadowSize, shadowSize)
     key.shadow.camera.left = -115
     key.shadow.camera.right = 115
     key.shadow.camera.top = 115
     key.shadow.camera.bottom = -115
-    key.shadow.camera.far = 350 * CITY_SCALE / 1.5
     key.shadow.normalBias = .16
     key.shadow.bias = -0.00005
     this.scene.add(key, key.target)
@@ -201,7 +211,6 @@ export class ClothLab {
     this.resize()
     this.reset()
     this.setCameraView('player')
-    this.raf = requestAnimationFrame(this.frame)
   }
 
   update(settings: Settings) {
@@ -235,6 +244,7 @@ export class ClothLab {
     this.impactDestructionRecovery = false
     this.destructionContacts.length = 0
     this.clearMovement()
+    this.laserCharge.reset()
     this.impactDust.clear()
     this.capeMotion = null
     this.ragdoll?.dispose()
@@ -302,21 +312,17 @@ export class ClothLab {
     const positions = this.cloth.particlePositions()
     this.clothPositions = new Float32Array(positions)
     this.previousClothPositions = new Float32Array(positions)
-    const boundary = this.cloth.boundary()
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3).setUsage(THREE.DynamicDrawUsage))
-    geometry.setIndex(Array.from(boundary))
-    geometry.computeVertexNormals()
-    const material = new THREE.MeshStandardMaterial({
-      color: cape ? '#bf2132' : '#536dff', side: THREE.DoubleSide, roughness: cape ? 0.72 : 0.68, metalness: 0.02,
-      flatShading: false,
-    })
     if (cape) {
-      geometry.dispose()
-      material.dispose()
-      this.capeSurface = new CapeSurface(COUNT, 4)
+      this.capeSurface = new CapeSurface(COUNT, this.touchDevice ? 3 : 4)
+      this.clothMesh = new THREE.Mesh(this.capeSurface.geometry, this.capeSurface.material)
+    } else {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3).setUsage(THREE.DynamicDrawUsage))
+      geometry.setIndex(Array.from(this.cloth.boundary()))
+      this.clothMesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+        color: '#536dff', side: THREE.DoubleSide, roughness: .68, metalness: .02,
+      }))
     }
-    this.clothMesh = new THREE.Mesh(this.capeSurface?.geometry ?? geometry, this.capeSurface?.material ?? material)
     this.clothMesh.castShadow = true
     this.clothMesh.receiveShadow = true
     this.clothMesh.frustumCulled = false
@@ -383,12 +389,17 @@ export class ClothLab {
   }
 
   private frame = (time: number) => {
-    if (this.disposed || document.hidden) { this.raf = 0; return }
+    if (this.disposed || document.hidden || (!this.settings.playing && !this.renderDirty)) {
+      this.raf = 0
+      return
+    }
     if (!this.previousTime) this.previousTime = time
     const frameDelta = (time - this.previousTime) / 1000
     const delta = Math.min(frameDelta, 0.05)
     this.previousTime = time
     if (this.settings.playing) {
+      // Meter the time the previous beam was visible, even on a slow frame.
+      this.laserCharge.update(frameDelta, this.heatVision.group.visible)
       // Bound catch-up work so a slow frame cannot start a growing physics backlog.
       this.accumulator = Math.min(this.accumulator + delta, STEP * MAX_STEPS_PER_FRAME)
       let steps = 0
@@ -405,15 +416,16 @@ export class ClothLab {
       this.ragdoll?.renderFocus(this.focus)
       this.city.destruction.updateDebris(delta, this.ragdoll ? this.focus : undefined)
       this.adaptResolution(frameDelta, delta)
+    } else {
+      this.ragdoll?.renderFocus(this.focus)
     }
     if (this.settings.playing && this.ragdoll && time - this.telemetryTime > 100) {
       this.telemetryTime = time
-      this.ragdoll.renderFocus(this.focus)
       this.onTelemetry({ state: this.ragdoll.flightState, altitude: this.ragdoll.altitude, speed: this.ragdoll.speed,
-        x: this.focus.x, z: this.focus.z, heading: this.ragdoll.viewHeading })
+        x: this.focus.x, z: this.focus.z, heading: this.ragdoll.viewHeading,
+        laserCharge: this.laserCharge.level, laserCooling: this.laserCharge.isCooling, laserFiring: this.isFiringLaser })
     }
     if (this.settings.playing && this.cameraView === 'player' && this.ragdoll) {
-      this.ragdoll.renderFocus(this.focus)
       const interior = this.city.buildingAt(this.focus)
       const nextZoom = interior ? CAMERA_INTERIOR_ZOOM : 1
       const zoom = THREE.MathUtils.damp(this.cameraZoom, nextZoom, 6, delta)
@@ -424,29 +436,25 @@ export class ClothLab {
       // Translate both the camera and its orbit target to the right shoulder.
       // The center ray stays aligned with the reticle while the hero sits left of it.
       this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
-      this.focus.addScaledVector(this.cameraRight, CAMERA_SHOULDER_OFFSET)
-      this.followOffset.copy(this.focus).sub(this.controls.target).multiplyScalar(1 - Math.exp(-6 * delta))
+      this.followOffset.copy(this.focus).addScaledVector(this.cameraRight, this.shoulderOffset())
+        .sub(this.controls.target).multiplyScalar(1 - Math.exp(-6 * delta))
       this.camera.position.add(this.followOffset)
       this.controls.target.add(this.followOffset)
     }
     if (this.settings.playing && this.cameraView === 'player') {
-      this.ragdoll?.renderFocus(this.focus)
       this.keyLight.target.position.copy(this.focus)
       this.keyLight.position.copy(this.focus).add(this.sunOffset)
     }
     if (this.settings.playing) this.controls.update(delta)
     this.keepCameraAboveGround()
     this.impactDust.render(this.camera)
-    this.ragdoll?.renderFocus(this.focus)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
     this.windEffect.update(Math.max(0, this.elapsed - STEP + this.accumulator), this.focus,
       this.settings.wind, this.settings.windDirection, this.cameraView === 'player')
-    this.heatVision.update(this.settings.playing ? delta : 0, this.settings.playing && this.settings.standing
-      && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering && (this.keys.has('KeyF') || this.touchLaser),
-      this.ragdoll?.parts.get('head')?.mesh, this.camera, this.world, this.city.destruction)
+    const head = this.ragdoll?.parts.get('head')?.mesh
+    this.heatVision.update(this.settings.playing ? delta : 0, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
     const blowing = this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
       && (this.keys.has('KeyG') || this.touchBlow)
-    const head = this.ragdoll?.parts.get('head')?.mesh
     if (blowing && head) {
       this.camera.getWorldDirection(this.blowDirection).normalize()
       this.blowOrigin.set(0, -.045, .18)
@@ -471,10 +479,13 @@ export class ClothLab {
       finally { this.impactShake.restore(this.camera) }
       this.renderDirty = false
     }
-    this.raf = requestAnimationFrame(this.frame)
+    this.raf = this.settings.playing ? requestAnimationFrame(this.frame) : 0
   }
 
-  private invalidate = () => { this.renderDirty = true }
+  private invalidate = () => {
+    this.renderDirty = true
+    if (!this.raf && !this.disposed && !document.hidden) this.raf = requestAnimationFrame(this.frame)
+  }
 
   setMuted(muted: boolean) { this.audio.setMuted(muted) }
 
@@ -508,7 +519,8 @@ export class ClothLab {
   }
 
   private setRenderResolution(width: number, height: number) {
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, Math.sqrt(MAX_RENDER_PIXELS / (width * height))) * this.renderScale)
+    const maxPixels = this.touchDevice ? 1_300_000 : 3_000_000
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, Math.sqrt(maxPixels / (width * height))) * this.renderScale)
   }
 
   private resize = () => {
@@ -523,20 +535,25 @@ export class ClothLab {
     this.invalidate()
   }
 
+  private shoulderOffset() {
+    return CAMERA_SHOULDER_OFFSET * Math.min(1, this.camera.aspect)
+  }
+
   setCameraView(view: CameraView) {
+    if (view !== this.cameraView) this.clearMovement()
     this.cameraView = view
     this.cameraZoom = 1
     // Distant map surfaces need more depth precision than the close character view.
     this.camera.near = view === 'city' ? 3 : .1
-    this.camera.updateProjectionMatrix()
     // Flush any remaining orbit damping before changing views.
     this.controls.enableDamping = false
     this.controls.update()
-    const shadowExtent = view === 'city' ? 115 * CITY_SCALE : 24
+    const shadowExtent = view === 'city' ? CITY_WORLD_HALF * 1.15 : 24
     const shadow = this.keyLight.shadow
     shadow.camera.left = shadow.camera.bottom = -shadowExtent
     shadow.camera.right = shadow.camera.top = shadowExtent
     shadow.normalBias = view === 'city' ? .16 : .035
+    shadow.camera.far = view === 'city' ? CITY_WORLD_HALF * 2.4 : 220
     shadow.camera.updateProjectionMatrix()
     if (view === 'city') {
       this.keyLight.position.copy(this.sunOffset)
@@ -549,23 +566,30 @@ export class ClothLab {
     this.controls.mouseButtons.RIGHT = null
     if (view === 'city') {
       this.unlockPointer()
-      const distance = 119 * CITY_SCALE / Math.tan(THREE.MathUtils.degToRad(21)) / Math.min(1, this.camera.aspect)
+      const distance = CITY_WORLD_HALF * 1.16 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.min(1, this.camera.aspect)
+      this.camera.far = distance + CITY_WORLD_HALF * 3
+      this.fog.near = distance + CITY_WORLD_HALF * .5
+      this.fog.far = this.camera.far
       this.controls.target.set(0, 0, 0)
       this.camera.position.set(0, distance * .94, distance * .342)
       this.controls.minDistance = 30
-      this.controls.maxDistance = 650 * CITY_SCALE
+      this.controls.maxDistance = distance + CITY_WORLD_HALF * .4
     } else {
+      this.camera.far = 1600
+      this.fog.near = 450
+      this.fog.far = 1100
       this.ragdoll?.controlFocus(this.focus)
       this.controls.target.copy(this.focus)
       this.lookOffset.set(0, 2.8, -9.5).divideScalar(CAMERA_DEFAULT_ZOOM)
         .applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.ragdoll?.viewHeading ?? 0)
       this.camera.position.copy(this.focus).add(this.lookOffset)
       this.cameraRight.crossVectors(THREE.Object3D.DEFAULT_UP, this.lookOffset).normalize()
-      this.camera.position.addScaledVector(this.cameraRight, CAMERA_SHOULDER_OFFSET)
-      this.controls.target.addScaledVector(this.cameraRight, CAMERA_SHOULDER_OFFSET)
+      this.camera.position.addScaledVector(this.cameraRight, this.shoulderOffset())
+      this.controls.target.addScaledVector(this.cameraRight, this.shoulderOffset())
       this.controls.minDistance = 3.7
       this.controls.maxDistance = 80
     }
+    this.camera.updateProjectionMatrix()
     this.camera.lookAt(this.controls.target)
     this.controls.update()
     this.keepCameraAboveGround()
@@ -589,8 +613,8 @@ export class ClothLab {
     this.keyLight.color.set(night ? '#9cb7df' : '#fff0cf')
     this.keyLight.intensity = night ? .8 : 3
     const sky = night ? '#142b40' : '#a9d5d9'
-    this.scene.background = new THREE.Color(sky)
-    this.scene.fog = new THREE.Fog(sky, 450, 1100)
+    this.sky.set(sky)
+    this.fog.color.set(sky)
     this.invalidate()
   }
 
@@ -615,6 +639,12 @@ export class ClothLab {
 
   setTouchLaser(pressed: boolean) {
     this.touchLaser = pressed && this.settings.playing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
+  }
+
+  private get isFiringLaser() {
+    return this.settings.playing && this.settings.standing
+      && !this.laserCharge.isCooling && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
+      && (this.keys.has('KeyF') || this.touchLaser)
   }
 
   setTouchBlow(pressed: boolean) {
@@ -691,7 +721,7 @@ export class ClothLab {
       this.raf = 0
     } else if (!this.disposed && !this.raf) {
       this.previousTime = 0
-      this.raf = requestAnimationFrame(this.frame)
+      this.invalidate()
     }
   }
 
@@ -724,8 +754,7 @@ export class ClothLab {
     const right = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirections.has('right'))
       - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirections.has('left'))
     this.camera.getWorldDirection(this.movementForward)
-    this.ragdoll!.setFlightAim(this.movementForward, forward, this.keys.has('KeyF') || this.touchLaser
-      || this.keys.has('KeyG') || this.touchBlow)
+    this.ragdoll!.setFlightAim(this.movementForward, forward, this.isFiringLaser || this.keys.has('KeyG') || this.touchBlow)
     this.ragdoll!.setBlowing(this.keys.has('KeyG') || this.touchBlow)
     const ascent = this.keys.has('Space') || this.touchFlight
     const airborne = this.ragdoll!.isAirborne || ascent

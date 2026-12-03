@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types tests/character-animation.mjs
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { CharacterAnimation } from '../src/CharacterAnimation.ts'
+import { CharacterAnimation } from '../src/game/hero/CharacterAnimation.ts'
 
 const ground = (_position, normal) => { normal.set(0, 1, 0); return .04 }
 const rotation = new THREE.Quaternion()

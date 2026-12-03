@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { Destructible, DestructiblePart } from './LaserDestruction'
+import type { Destructible, DestructiblePart } from '../destruction/LaserDestruction'
 
 type Wall = { part: DestructiblePart; owner: Destructible; bounds: THREE.Box3; matrix: THREE.Matrix4; opacity: number; attribute: THREE.InstancedBufferAttribute; index: number }
 type Fragment = { base: THREE.Material; material: THREE.Material; uniform: { value: number } }

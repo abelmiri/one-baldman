@@ -5,7 +5,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const {default:R} = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const {Ragdoll} = await import('/src/Ragdoll.ts');
+    const {Ragdoll} = await import('/src/game/hero/Ragdoll.ts');
     const assert = (value, message) => { if (!value) throw Error(message); };
     const results = [];
     for (const pitch of [0, -.45, .45]) for (const boosted of [false,true]) for (let octant=0;octant<8;octant++) {

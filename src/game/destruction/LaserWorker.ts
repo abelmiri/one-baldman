@@ -22,16 +22,18 @@ scope.onmessage = event => {
         templates.forEach(geometry => geometry.dispose())
       }
       input.solids.forEach(reviveSolid)
+      if (input.shatterAt) Object.setPrototypeOf(input.shatterAt, THREE.Vector3.prototype)
       for (const shot of input.shots) {
         Object.setPrototypeOf(shot.point, THREE.Vector3.prototype)
         Object.setPrototypeOf(shot.direction, THREE.Vector3.prototype)
+        if (shot.surfaceNormal) Object.setPrototypeOf(shot.surfaceNormal, THREE.Vector3.prototype)
       }
       return carve(input)
     })
     const buffers = results.flatMap(result => [result.edges.buffer as ArrayBuffer,
       ...result.groupInfo.map(group => group.edges.buffer as ArrayBuffer),
       ...result.geometry.flatMap(geometry => [geometry.position.buffer, geometry.color.buffer, geometry.normal.buffer] as ArrayBuffer[]),
-      ...result.physics.flatMap(group => group.flatMap(mesh => [mesh.vertices.buffer, mesh.indices.buffer] as ArrayBuffer[]))])
+      ...result.physics.flatMap(group => group.flatMap(mesh => mesh ? [mesh.vertices.buffer, mesh.indices.buffer] as ArrayBuffer[] : []))])
     scope.postMessage({ results }, buffers)
   } catch (error) { scope.postMessage({ error: String(error) }) }
 }

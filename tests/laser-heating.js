@@ -5,8 +5,8 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { LaserDestruction } = await import('/src/LaserDestruction.ts');
-    const { HeatVision } = await import('/src/HeatVision.ts');
+    const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
+    const { HeatVision } = await import('/src/game/effects/HeatVision.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const world = new R.World({ x: 0, y: -9.81, z: 0 });
     const scene = new T.Scene(), group = new T.Group(); scene.add(group);
@@ -80,8 +80,11 @@ async page => {
       assert(!building.damaged && original.isValid(), 'burning point melted before 1.5 seconds');
       heat.update(1 / 60, false, head, camera, world, destruction); await settle(); world.step();
       assert(building.damaged && !original.isValid(), 'first point did not melt autonomously at 1.5 seconds');
-      const ray = x => world.castRay(new R.Ray({ x, y: 2, z: -5 }, axis), 10, true);
+      const ray = x => world.castRay(new R.Ray({ x, y: 2, z: -5 }, axis), 3.5, true);
       assert(!ray(firstPoint.x), 'autonomous melt left a solid collider at the first point');
+      assert(!ray(firstPoint.x + .30), 'beam did not carve beyond the old .22 building radius');
+      const back = world.castRay(new R.Ray({ x: firstPoint.x, y: 2, z: -5 }, axis), 10, true);
+      assert(back?.timeOfImpact > 3.5, 'laser drilled through the depth of the wall');
       assert(ray(1.1), 'second point melted before its own fuse expired');
       assert(ray(.55), 'separate fuses carved unheated material between them');
       assert(destruction.burns.length === 1, 'later fuse was lost when earlier melt replaced its collider');
@@ -98,9 +101,10 @@ async page => {
       destruction.register(floating, floatingCollider);
       destruction.ignite(floatingCollider, new T.Vector3(11, 8, -2), axis, firstNormal);
       destruction.cut(floatingCollider, new T.Vector3(10, 8, -2), axis);
-      const fragment = destruction.chunks.find(chunk => chunk.owner === floating);
       const movingBurn = destruction.burns[0];
-      assert(fragment.body && movingBurn.target === fragment, 'pending burn was not attached to the released fragment');
+      const fragment = movingBurn?.target;
+      assert(fragment?.body && fragment.owner === floating && destruction.chunks.includes(fragment),
+        'pending burn was not attached to the released fragment');
       const rotation = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), .3);
       const position = new T.Vector3().copy(fragment.body.translation()).add(new T.Vector3(3, 1, 0));
       fragment.body.setTranslation(position, true); fragment.body.setRotation(rotation, true);

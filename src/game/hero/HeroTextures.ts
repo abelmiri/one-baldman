@@ -1,9 +1,9 @@
 import * as THREE from 'three'
-import skinColorUrl from './assets/hero-skin-color.webp'
-import skinDetailUrl from './assets/hero-skin-detail.webp'
-import suitColorUrl from './assets/hero-suit-color.webp'
-import suitNormalUrl from './assets/hero-suit-normal.webp'
-import suitRoughnessUrl from './assets/hero-suit-roughness.webp'
+import skinColorUrl from '../../assets/hero-skin-color.webp'
+import skinDetailUrl from '../../assets/hero-skin-detail.webp'
+import suitColorUrl from '../../assets/hero-suit-color.webp'
+import suitNormalUrl from '../../assets/hero-suit-normal.webp'
+import suitRoughnessUrl from '../../assets/hero-suit-roughness.webp'
 
 // One small texture set shared by all physical limbs and preview characters.
 // Ready neutral pixels keep the material usable before loading, or offline if

@@ -4,7 +4,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { LaserDestruction } = await import('/src/LaserDestruction.ts');
+    const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const root = new T.Group(), system = new LaserDestruction(root);
     const world = new R.World({ x: 0, y: -9.81, z: 0 });
@@ -24,9 +24,15 @@ async page => {
     try {
       world.createCollider(R.ColliderDesc.cuboid(100, .1, 100).setTranslation(0, -.1, 0));
       for (let i = 0; i < 3; i++) system.blow(new T.Vector3(0, 7, 0), axis, 90, 80);
+      for (let i = 0; i < 200 && !building.damaged; i++) {
+        system.updateBurns(1 / 60);
+        assert(!system.carveJob?.error, 'building blast worker failed');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
       for (const [owner, label] of [[building, 'building'], [tree, 'tree'], [car, 'car']]) {
         const chunks = system.chunks.filter(chunk => chunk.owner === owner);
-        assert(owner.damaged && chunks.length >= (label === 'building' ? 400 : 10),
+        const validCount = label === 'building' ? chunks.length > 1 && chunks.length <= 80 : chunks.length === 10;
+        assert(owner.damaged && validCount,
           `${label} was not shattered into the expected number of fragments`);
         assert(chunks.every(chunk => chunk.body.linvel().z > 5), `${label} debris did not fly forward`);
       }

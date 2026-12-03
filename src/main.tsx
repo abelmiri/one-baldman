@@ -1,8 +1,8 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
-import './style.css'
-import { registerServiceWorker } from './registerServiceWorker'
+import App from './ui/App'
+import './ui/game.css'
+import { registerServiceWorker } from './pwa/registerServiceWorker'
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>)
 registerServiceWorker()

@@ -44,6 +44,7 @@ async page => {
       }
       if (d.burns.length || d.carveJob) throw Error('worker did not drain burns');
       const chunks=d.chunks.filter(c=>c.owner===owner);
+      if (chunks.length > 80 || chunks.some(chunk => chunk.body && chunk.colliders.length > 8)) throw Error('building debris exceeded its budget');
       const sorted=[...samples].sort((a,b)=>a-b);
       return { stages, count, frames:samples.length, mainTotalMs:samples.reduce((a,b)=>a+b,0), mainMaxMs:Math.max(...samples), mainP95Ms:sorted[Math.floor(sorted.length*.95)], physicsMaxMs:Math.max(...physics), cells:chunks.reduce((s,c)=>s+c.solids.length,0), colliders:chunks.reduce((s,c)=>s+c.colliders.length,0), chunks:chunks.length };
 

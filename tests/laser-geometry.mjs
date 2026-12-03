@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types tests/laser-geometry.mjs
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { connectedGroups, laserPlanes, laserSolid, solidGeometry, solidsTouch, subtractLaser, translatedSolid } from '../src/LaserGeometry.ts'
+import { connectedGroups, laserPlanes, laserSolid, solidGeometry, solidsTouch, subtractLaser, translatedSolid } from '../src/game/destruction/LaserGeometry.ts'
 
 const box = new THREE.BoxGeometry(4, 4, 4)
 const source = laserSolid(box, new THREE.Matrix4(), new THREE.Color('#b97b59'))

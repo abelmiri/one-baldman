@@ -5,8 +5,8 @@ async page => {
   return page.evaluate(async()=>{
     const T=await import('/node_modules/.vite/deps/three.js');
     const {default:R}=await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const {Ragdoll}=await import('/src/Ragdoll.ts');
-    const {ImpactDust}=await import('/src/ImpactDust.ts');
+    const {Ragdoll}=await import('/src/game/hero/Ragdoll.ts');
+    const {ImpactDust}=await import('/src/game/effects/ImpactDust.ts');
     const assert=(condition,message)=>{if(!condition)throw Error(message)};
     const fixture=()=>{
       const world=new R.World({x:0,y:-9.8,z:0});

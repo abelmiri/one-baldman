@@ -89,7 +89,7 @@ async page => {
   await sound.click();
   if (await sound.getAttribute('aria-checked') !== 'true') throw Error('Mute switch did not turn on');
   await page.evaluate(async () => {
-    const { GameAudio } = await import('/src/GameAudio.ts');
+    const { GameAudio } = await import('/src/game/GameAudio.ts');
     window.__audioFixture = new GameAudio();
   });
   await page.keyboard.press('Shift');

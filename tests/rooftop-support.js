@@ -5,7 +5,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { Ragdoll } = await import('/src/Ragdoll.ts');
+    const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
     const assert = (condition, message) => { if (!condition) throw Error(message) };
     const root = document.getElementById('root');
     const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current;

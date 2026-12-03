@@ -22,11 +22,12 @@ export class GameAudio {
 
   constructor() {
     window.addEventListener('pointerdown', this.unlock, true)
+    window.addEventListener('pointerup', this.unlock, true)
     window.addEventListener('keydown', this.unlock, true)
   }
 
   private unlock = () => {
-    if (this.disposed || this.muted) return
+    if (this.disposed || this.muted || navigator.userActivation?.isActive === false) return
     if (!this.context) {
       try {
         const context = new AudioContext({ latencyHint: 'interactive' })
@@ -182,6 +183,7 @@ export class GameAudio {
   dispose() {
     this.disposed = true
     window.removeEventListener('pointerdown', this.unlock, true)
+    window.removeEventListener('pointerup', this.unlock, true)
     window.removeEventListener('keydown', this.unlock, true)
     this.releaseGraph()
   }

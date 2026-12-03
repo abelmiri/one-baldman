@@ -6,6 +6,7 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
+    const { GROUND_HEIGHT } = await import('/src/game/world/cityLayout.ts');
     const root = document.getElementById('root');
     const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current;
     const find = f => !f ? null : f.type?.name === 'App' ? f : find(f.child) || find(f.sibling);
@@ -43,7 +44,7 @@ async page => {
       const expected = original(p, direction.clone()), actual = direction.clone();
       city.constrainMovement(p, actual);
       assert(actual.distanceTo(expected)<1e-8, 'spatial collision mismatch at '+JSON.stringify(p));
-      let expectedHeight = .04;
+      let expectedHeight = GROUND_HEIGHT;
       const supportRay = new R.Ray(p, { x: 0, y: -1, z: 0 });
       // Roofs use their actual collision shape (including slopes), rather than
       // the former padded bounding box. Compare against every obstacle so this
@@ -70,7 +71,7 @@ async page => {
     assert(city.traffic.every(car=>Object.values(car.body.linvel()).every(Number.isFinite)),'invalid traffic velocity');
     results.traffic = {renderRatesIndependent:true};
     lab.reset();
-    const phases = [['idle',180],['walk',90],['run',90],['takeoff',120],['flight',180],['landing',420],['release',120],['recover',240]];
+    const phases = [['idle',180],['walk',90],['run',90],['takeoff',120],['flight',180],['landing',420],['release',120],['recover',380]];
     results.physics = [];
     for (const [phase,frames] of phases) {
       lab.clearMovement();

@@ -4,8 +4,8 @@ async page => {
   await page.locator('.game-loading').waitFor({ state: 'detached' });
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
-    const { CameraOcclusion } = await import('/src/CameraOcclusion.ts');
-    const { CITY_SCALE } = await import('/src/City.ts');
+    const { CameraOcclusion } = await import('/src/game/world/CameraOcclusion.ts');
+    const { CITY_SCALE } = await import('/src/game/world/cityLayout.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const root = document.getElementById('root');
     const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current;

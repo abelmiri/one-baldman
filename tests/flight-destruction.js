@@ -5,10 +5,10 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
-    const { Ragdoll } = await import('/src/Ragdoll.ts');
-    const { LaserDestruction } = await import('/src/LaserDestruction.ts');
-    const { buildingShell } = await import('/src/BuildingShell.ts');
-    const { ImpactShake } = await import('/src/ImpactShake.ts');
+    const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
+    const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
+    const { buildingShell } = await import('/src/game/world/BuildingShell.ts');
+    const { ImpactShake } = await import('/src/game/effects/ImpactShake.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const geometry = new T.BoxGeometry(1, 1, 1);
     const fixture = (kind = 'building') => {
