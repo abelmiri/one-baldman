@@ -43,6 +43,7 @@ type PoseLink = {
 const BODY_GROUPS = 0x00040005
 const GROUND_MOVEMENT_GROUPS = 0x00040001
 const CAPE_PROXY_GROUPS = 0x00080002
+const CAPE_CHEST_PROXY_GROUPS = 0x00280002
 const COLLAR_PROXY_GROUPS = 0x00100002
 
 type ImpactHandler = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => void
@@ -67,9 +68,9 @@ export class Ragdoll {
   private breakingFlight = false
   private flightContact?: FlightContactHandler
   private impactPassThrough?: (collider: RAPIER.Collider, speed: number) => boolean
-  private buildingCollider?: (collider: RAPIER.Collider) => boolean
+  private flightBuilding?: (collider: RAPIER.Collider) => object | undefined
   private flightSweepShape = new RAPIER.Ball(1.15)
-  private flightSweepHits = new Set<number>()
+  private flightSweepHits = new Set<object>()
   private flightFrom = new THREE.Vector3()
   private flightTo = new THREE.Vector3()
   private recovery: { style: GetUpStyle; age: number; duration: number; height: number; rotation: THREE.Quaternion } | null = null
@@ -371,8 +372,8 @@ export class Ragdoll {
     from.copy(this.flightFrom); to.copy(this.flightTo)
     return true
   }
-  configureFlightDestruction(contact: FlightContactHandler, filter: (collider: RAPIER.Collider) => boolean) {
-    this.flightContact = contact; this.buildingCollider = filter
+  configureFlightDestruction(contact: FlightContactHandler, building: (collider: RAPIER.Collider) => object | undefined) {
+    this.flightContact = contact; this.flightBuilding = building
   }
   configureImpactPassThrough(filter: (collider: RAPIER.Collider, speed: number) => boolean) {
     this.impactPassThrough = filter
@@ -713,7 +714,7 @@ export class Ragdoll {
     const parent = collider.parent()
     return !parent || (!this.ownBodies.has(parent.handle) && parent.handle !== this.seatBody.handle)
   }
-  private isFlightGroundCollider = (collider: RAPIER.Collider) => this.isGroundCollider(collider) && !this.buildingCollider?.(collider)
+  private isFlightGroundCollider = (collider: RAPIER.Collider) => this.isGroundCollider(collider) && !this.flightBuilding?.(collider)
 
   private setSeatCollision(enabled: boolean) {
     if (enabled === this.seatColliding) return
@@ -909,10 +910,11 @@ export class Ragdoll {
       for (let i = 0; i < body.numColliders(); i++) {
         const collider = body.collider(i)
         const local = collider.translationWrtParent()!
+        const groups = id === 'chest' ? CAPE_CHEST_PROXY_GROUPS : id.endsWith('Shoulder') ? COLLAR_PROXY_GROUPS : CAPE_PROXY_GROUPS
         this.world.createCollider(new RAPIER.ColliderDesc(collider.shape)
           .setTranslation(local.x, local.y, local.z)
           .setRotation(collider.rotationWrtParent()!).setFriction(.8).setMass(0)
-          .setCollisionGroups(id.endsWith('Shoulder') ? COLLAR_PROXY_GROUPS : CAPE_PROXY_GROUPS), proxy)
+          .setCollisionGroups(groups), proxy)
       }
     }
   }
@@ -990,7 +992,7 @@ export class Ragdoll {
           collider.shape, 0, dt, false, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
           undefined, undefined, undefined, other => {
             if (!this.isGroundCollider(other)) return false
-            if (this.breakingFlight && this.buildingCollider?.(other)) return false
+            if (this.breakingFlight && this.flightBuilding?.(other)) return false
             this.impactVelocity.copy(this.velocity)
             const obstacle = other.parent()
             if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(collider.translation()))
@@ -1046,13 +1048,18 @@ export class Ragdoll {
     if (!this.breakingFlight) return
     this.flightFrom.copy(from); this.flightTo.copy(to)
     this.flightSweepHits.clear()
-    // Sweep the body's envelope once per surface, catching thin walls at boost speed.
+    // One contact queues a cut through the entire building, even when its walls
+    // or debris span multiple colliders inside this sweep.
+    const filter = (collider: RAPIER.Collider) => {
+      const owner = this.flightBuilding?.(collider)
+      return !!owner && !this.flightSweepHits.has(owner)
+    }
     for (let i = 0; i < 12; i++) {
       const hit = this.world.castShape(from, pelvis.body.rotation(), this.velocity, this.flightSweepShape,
         0, dt, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined,
-        collider => !this.flightSweepHits.has(collider.handle) && !!this.buildingCollider?.(collider))
+        filter)
       if (!hit) break
-      this.flightSweepHits.add(hit.collider.handle)
+      this.flightSweepHits.add(this.flightBuilding!(hit.collider)!)
       this.flightContact!(hit.collider, from, to, hit.normal1, speed)
     }
   }
@@ -1068,7 +1075,7 @@ export class Ragdoll {
         const collider = body.collider(i)
         this.world.contactPairsWith(collider, other => {
           if (!this.isGroundCollider(other)) return
-          if (this.breakingFlight && this.buildingCollider?.(other)) return
+          if (this.breakingFlight && this.flightBuilding?.(other)) return
           const footSupport = id.endsWith('Foot') && this.isFootSupport(other, collider)
           this.world.contactPair(collider, other, (manifold, flipped) => {
             this.contactNormal.copy(manifold.normal()).multiplyScalar(flipped ? 1 : -1)

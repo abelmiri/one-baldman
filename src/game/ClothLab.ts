@@ -41,6 +41,11 @@ const CAPE_MASS = 1.2
 // Cape collides with the environment (1), itself (2) and body copies (8).
 // The real ragdoll (4) and sewn shoulder copies (16) never receive cape forces.
 const CAPE_COLLISION_GROUPS = 0x0002000b
+// High-speed flight needs the environment and chest contacts. The collar and
+// CapeMotion's rear boundary still keep the cloth behind the animated body.
+const FAST_CAPE_COLLISION_GROUPS = 0x00020021
+const FAST_CAPE_ENTER_SPEED = 45
+const FAST_CAPE_EXIT_SPEED = 35
 // Fixed 120 Hz physics; rendering interpolates on every display refresh.
 const STEP = 1 / 120
 const MAX_STEPS_PER_FRAME = 4
@@ -100,6 +105,7 @@ export class ClothLab {
   private clothMesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material> | null = null
   private capeSurface: CapeSurface | null = null
   private capeMotion: CapeMotion | null = null
+  private fastCape = false
   private clothPositions = new Float32Array(0)
   private previousClothPositions = new Float32Array(0)
   private raf = 0
@@ -248,6 +254,7 @@ export class ClothLab {
     this.laserCharge.reset()
     this.impactDust.clear()
     this.capeMotion = null
+    this.fastCape = false
     this.ragdoll?.dispose()
     this.world?.free()
     this.world = new RAPIER.World(vector(0, -this.settings.gravity, 0))
@@ -272,33 +279,12 @@ export class ClothLab {
 
     const cape = this.settings.mode === 'cape'
     this.ragdoll = new Ragdoll(this.world, this.scene, 0, this.settings.standing, this.onImpact, this.invalidate)
-    this.ragdoll.configureFlightDestruction(this.recordFlightContact, this.isBuildingCollider)
+    this.ragdoll.configureFlightDestruction(this.recordFlightContact, this.flightBuilding)
     this.ragdoll.configureImpactPassThrough(this.canBreakPropWithoutFalling)
     this.ragdoll.controlFocus(this.focus)
     if (this.cameraView === 'player') this.setCameraView('player')
 
-    const spacing = 2.7 / (COUNT - 1)
-    const mass = cape ? CAPE_MASS : CLOTH_MASS
-    const radius = cape ? 0.018 : 0.04
-    const clothMaterial = RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
-    if (cape) {
-      // Spring stiffness scales with frequency squared: halve the bending
-      // frequency for four times the compliance, while retaining cloth length.
-      clothMaterial.bendSoftness = { naturalFrequency: this.settings.stiffness * .3, dampingRatio: .8 }
-    }
-    const desc = (cape ? capeDescription() : RAPIER.SoftBodyDesc.cloth(
-      vector(-1.35, 3.75, -1.35), vector(spacing, 0, 0), vector(0, 0, spacing), COUNT, COUNT,
-    ))
-      .setMaterial(clothMaterial)
-      .setParticleMass(mass / (COUNT * COUNT))
-      .setParticleRadius(radius)
-      .setSurfaceCollider(RAPIER.ColliderDesc.ball(radius).setFriction(0.85)
-        .setCollisionGroups(cape ? CAPE_COLLISION_GROUPS : 0xffffffff))
-      .setSelfContacts(true)
-      .setAdditionalPgsIterations(1)
-      .setLinearDamping(cape ? 0 : 1)
-      .setCanSleep(false)
-    this.cloth = this.world.createSoftBody(desc)
+    this.cloth = this.createCloth()
     if (cape) {
       // Sew every vertex of the collar: outer sections follow the shoulders,
       // and the entire middle section follows the upper back, without gaps.
@@ -332,6 +318,46 @@ export class ClothLab {
     this.invalidate()
   }
 
+  private createCloth(fastCape = false) {
+    const cape = this.settings.mode === 'cape'
+    const spacing = 2.7 / (COUNT - 1)
+    const mass = cape ? CAPE_MASS : CLOTH_MASS
+    const radius = cape ? 0.018 : 0.04
+    const material = RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
+    if (cape) {
+      // Allow the cape to bend without stretching its fabric.
+      material.bendSoftness = { naturalFrequency: this.settings.stiffness * .3, dampingRatio: .8 }
+    }
+    const groups = !cape ? 0xffffffff : fastCape ? FAST_CAPE_COLLISION_GROUPS : CAPE_COLLISION_GROUPS
+    const desc = cape ? capeDescription() : RAPIER.SoftBodyDesc.cloth(
+      vector(-1.35, 3.75, -1.35), vector(spacing, 0, 0), vector(0, 0, spacing), COUNT, COUNT,
+    )
+    return this.world!.createSoftBody(desc
+      .setMaterial(material)
+      .setParticleMass(mass / (COUNT * COUNT))
+      .setParticleRadius(radius)
+      .setSurfaceCollider(RAPIER.ColliderDesc.ball(radius).setFriction(.85).setCollisionGroups(groups))
+      .setSelfContacts(!fastCape)
+      .setAdditionalPgsIterations(1)
+      .setLinearDamping(cape ? 0 : 1)
+      .setCanSleep(false))
+  }
+
+  private updateCapeCollision() {
+    if (!this.capeMotion || !this.ragdoll || !this.cloth || !this.world) return
+    const threshold = this.fastCape ? FAST_CAPE_EXIT_SPEED : FAST_CAPE_ENTER_SPEED
+    const controlledFlight = this.ragdoll.isAirborne && !this.ragdoll.isReleased && !this.ragdoll.isRecovering
+    const fast = controlledFlight && this.ragdoll.speed >= threshold
+    if (fast === this.fastCape) return
+    // Rapier configures self contacts when creating the body. Preserve the active
+    // simulation's particles and sewn anchors when changing collision detail.
+    const cloth = this.createCloth(fast)
+    this.capeMotion.replaceCloth(cloth)
+    this.world.removeSoftBody(this.cloth)
+    this.cloth = cloth
+    this.fastCape = fast
+  }
+
   private step() {
     if (!this.world || !this.cloth || !this.ragdoll) return
     this.elapsed += STEP
@@ -348,6 +374,7 @@ export class ClothLab {
     const destructiveContacts = this.recordDestructiveContact
     const wasRecovering = this.ragdoll.isRecovering
     this.ragdoll.step(STEP, destructiveContacts, this.isDestructibleCollider)
+    this.updateCapeCollision()
     if (this.impactDestructionRecovery && !this.ragdoll.isRecovering && (wasRecovering || !this.ragdoll.isReleased)) {
       this.impactDestructionRecovery = false
       this.impactDestructionUntil = this.elapsed + 3
@@ -689,11 +716,12 @@ export class ClothLab {
     const owner = this.city.destruction.ownerOf(collider)
     return !!owner && (owner.kind === 'building' ? this.impactDestruction : !owner.damaged)
   }
-  private isBuildingCollider = (collider: RAPIER.Collider) => this.city.destruction.ownerOf(collider)?.kind === 'building'
+  private flightBuilding = (collider: RAPIER.Collider) => {
+    const owner = this.city.destruction.ownerOf(collider)
+    return owner?.kind === 'building' ? owner : undefined
+  }
 
   private recordFlightContact = (collider: RAPIER.Collider, from: THREE.Vector3Like, to: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
-    const owner = this.city.destruction.ownerOf(collider)
-    if (!owner || this.flightContacts.some(contact => this.city.destruction.ownerOf(contact.collider) === owner)) return
     this.flightContacts.push({ collider, from: new THREE.Vector3().copy(from), to: new THREE.Vector3().copy(to), normal: new THREE.Vector3().copy(normal) })
     this.impactShake.hit(speed)
   }

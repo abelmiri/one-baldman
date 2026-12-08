@@ -23,6 +23,7 @@ export class CapeMotion {
   private airVelocity = new THREE.Vector3()
   private relativeAir = new THREE.Vector3()
   private edges: { a: number; b: number; length: number }[] = []
+  private attachments: { particle: number; body: RAPIER.RigidBody; anchor: THREE.Vector3 }[] = []
   private columnLengths: Float32Array
   private original: Float32Array
   private dampedVelocities: Float32Array
@@ -31,6 +32,13 @@ export class CapeMotion {
     this.original = new Float32Array(cloth.particlePositions())
     this.dampedVelocities = new Float32Array(count * count * 3)
     this.columnLengths = new Float32Array(count * count)
+    for (let i = 0; i < cloth.numAttachments(); i++) {
+      const particle = cloth.attachmentParticle(i)
+      const body = cloth.attachmentBody(i)
+      const anchor = new THREE.Vector3().fromArray(this.original, particle * 3)
+        .sub(body.translation()).applyQuaternion(this.carrierRotation.copy(body.rotation()).invert())
+      this.attachments.push({ particle, body, anchor })
+    }
     const edges = cloth.edges()
     for (let i = 0; i < edges.length / 2; i++) {
       if (cloth.isEdgeBend(i)) continue
@@ -43,6 +51,22 @@ export class CapeMotion {
           .distanceTo(this.velocity.fromArray(this.original, (i - 1) * 3)) * MAX_STRETCH
       }
     }
+  }
+
+  replaceCloth(cloth: RAPIER.SoftBody) {
+    const positions = this.cloth.particlePositions()
+    const velocities = this.cloth.particleVelocities()
+    for (let i = 0; i < this.count * this.count; i++) {
+      cloth.setParticlePosition(i, this.position.fromArray(positions, i * 3))
+      cloth.setParticleVelocity(i, this.velocity.fromArray(velocities, i * 3))
+    }
+    // Rebuild each seam from the original bone-local anchor to avoid drift across switches.
+    for (const { particle, body, anchor } of this.attachments) {
+      this.position.copy(anchor).applyQuaternion(this.carrierRotation.copy(body.rotation())).add(body.translation())
+      cloth.setParticlePosition(particle, this.position)
+      cloth.attachParticle(particle, body)
+    }
+    this.cloth = cloth
   }
 
   beforeStep(dt: number, wind = 0, windDirection = 0, time = 0, forwardGroundSpeed = 0) {

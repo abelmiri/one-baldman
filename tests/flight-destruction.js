@@ -30,7 +30,7 @@ async page => {
         hits.push({ collider, from: new T.Vector3().copy(from), to: to.clone(), normal: new T.Vector3().copy(normal) });
         paths.push({ from: { ...from }, to: to.clone() });
         shake.hit(speed);
-      }, collider => d.ownerOf(collider)?.kind === 'building');
+      }, collider => d.ownerOf(collider)?.kind === 'building' ? owner : undefined);
       const cutMany = d.cutMany;
       d.cutMany = function (hits, ...rest) { assert(!hits.length, 'flight carving ran on the main thread'); return cutMany.call(this, hits, ...rest) };
       const step = fast => {
@@ -53,6 +53,7 @@ async page => {
         let contacts = 0;
         for (let i = 0; i < 24; i++) {
           fast.step(true); contacts += fast.hits.length;
+        assert(fast.hits.length <= 1, 'multiple colliders queued duplicate damage to one building in a step');
           assert(!fast.hero.isReleased && !fast.hero.isRecovering, 'fast building strike triggered ragdoll');
           assert([...fast.hero.parts.values()].every(part => part.body.isKinematic()), 'fast building strike enabled body physics');
           await new Promise(resolve => setTimeout(resolve, 10));

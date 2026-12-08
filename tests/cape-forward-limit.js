@@ -99,7 +99,7 @@ async page => {
       lab.clearMovement();
       // Clear the city's boundary walls before exercising boosted flight.
       lab.touchFlight = true;
-      step('vertical ascent', 900);
+      step('vertical ascent', 1800);
       lab.touchFlight = false;
       const aim = (x, y, z) => {
         lab.ragdoll.controlFocus(lab.focus);
@@ -109,13 +109,17 @@ async page => {
       };
       aim(0, 0, -8);
       lab.keys.add('KeyW'); lab.keys.add('ShiftLeft');
+      const detailedCloth = lab.cloth;
       step('boosted flight', 330);
       assert(maximumSpeed > 105, 'full flight boost was not exercised');
+      assert(lab.fastCape && !detailedCloth.isValid(), 'boost did not switch to a single lighter cape body');
+      const fastCloth = lab.cloth;
       forceFlip('forced overhead fold while pitched for flight');
       aim(-8, -4, 0);
       step('banked diving turn', 120);
       lab.clearMovement();
       step('abrupt braking', 90);
+      assert(!lab.fastCape && !fastCloth.isValid(), 'braking did not restore detailed cape collisions');
       lab.toggleRelease();
       step('released ragdoll', 90);
       lab.updateMesh(.5);
