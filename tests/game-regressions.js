@@ -2,6 +2,7 @@ async page => {
   const baseURL = new URL(page.url()).origin;
   await page.bringToFront();
   await page.goto(baseURL);
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.scene-canvas').waitFor();
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');

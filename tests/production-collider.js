@@ -1,5 +1,6 @@
 // Run against a minified build served by vite preview.
 async page => {
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.game-loading').waitFor({ state: 'detached' });
   return page.evaluate(() => {
     const root = document.getElementById('root');

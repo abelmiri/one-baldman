@@ -5,6 +5,7 @@ async page => {
   page.on('console', watch);
   const inspect = async fallback => {
     await page.reload();
+    await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
     await page.locator('.game-loading').waitFor({ state: 'detached' });
     await page.evaluate(() => {
       const root = document.getElementById('root');

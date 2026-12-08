@@ -1,6 +1,7 @@
 // Run with: playwright-cli run-code --filename tests/game-audio.js
 async page => {
   await page.reload();
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.game-loading').waitFor({ state: 'detached' });
   const initial = await page.evaluate(() => {
     const root = document.getElementById('root');
@@ -83,6 +84,7 @@ async page => {
     }
   });
   await page.getByRole('button', { name: 'باز کردن منوی بازی' }).click();
+  await page.getByText('تنظیمات', { exact: true }).click();
   const sound = page.getByRole('switch', { name: 'صدای بازی' });
   await sound.click();
   if (await sound.getAttribute('aria-checked') !== 'false') throw Error('Mute switch did not turn off');

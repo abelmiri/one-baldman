@@ -48,7 +48,7 @@ function Radar({ telemetry, onOpen }: { telemetry: FlightTelemetry; onOpen: () =
 
 export default function GameHUD({ lab, telemetrySink, active, view, onOpenMap }: {
   lab: RefObject<ClothLab | null>
-  telemetrySink: RefObject<(telemetry: FlightTelemetry) => void>
+  telemetrySink: RefObject<((telemetry: FlightTelemetry) => void) | null>
   active: boolean
   view: CameraView
   onOpenMap: () => void
@@ -56,7 +56,7 @@ export default function GameHUD({ lab, telemetrySink, active, view, onOpenMap }:
   const [telemetry, setTelemetry] = useState(initialTelemetry)
   useEffect(() => {
     telemetrySink.current = setTelemetry
-    return () => { telemetrySink.current = () => {} }
+    return () => { telemetrySink.current = null }
   }, [telemetrySink])
 
   if (view === 'city') return null

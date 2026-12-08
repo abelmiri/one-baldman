@@ -1,6 +1,7 @@
 // Run with the app open: playwright-cli run-code --filename tests/cape-forward-limit.js
 async page => {
   await page.reload();
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.scene-canvas').waitFor();
   await page.locator('.game-loading').waitFor({ state: 'detached' });
   return page.evaluate(async () => {

@@ -1,121 +1,131 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClothLab, CameraView, FlightTelemetry, Settings } from '../game/ClothLab'
+import { registerServiceWorker } from '../pwa/registerServiceWorker'
 import { useInstall } from '../pwa/useInstall'
 import GameHUD from './GameHUD'
 import PauseMenu from './PauseMenu'
-import Wings from './Wings'
+import StartScreen from './StartScreen'
 
 const initial: Settings = {
   mode: 'cape', wind: 2, windDirection: 90, gravity: 9.8, stiffness: 32,
   playing: true, standing: true, gait: 'walk', sitting: false,
 }
+const pausedSettings: Settings = { ...initial, playing: false }
+type Phase = 'title' | 'loading' | 'playing' | 'paused'
 
 export default function App() {
   const host = useRef<HTMLDivElement>(null)
   const lab = useRef<ClothLab | null>(null)
-  const dialog = useRef<HTMLDivElement>(null)
-  const [ready, setReady] = useState(false)
-  const [error, setError] = useState('')
-  const [menu, setMenu] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const telemetrySink = useRef<((telemetry: FlightTelemetry) => void) | null>(null)
+  const [phase, setPhase] = useState<Phase>('title')
+  const [loadError, setLoadError] = useState('')
+  const [fullscreenError, setFullscreenError] = useState('')
   const [view, setView] = useState<CameraView>('player')
   const [night, setNight] = useState(false)
   const [muted, setMuted] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
-  const telemetrySink = useRef<(telemetry: FlightTelemetry) => void>(() => {})
   const install = useInstall()
+  const playing = phase === 'playing'
+  const paused = phase === 'paused'
+  const started = playing || paused
 
+  useEffect(() => () => {
+    lab.current?.dispose()
+    lab.current = null
+  }, [])
+  useEffect(() => { if (playing) lab.current?.focusGame() }, [playing])
+  useEffect(() => { if (started) lab.current?.setNight(night) }, [night, started])
+  useEffect(() => { if (started) lab.current?.setMuted(muted) }, [muted, started])
   useEffect(() => {
-    let cancelled = false
-    let game: ClothLab | null = null
-    // Paint the loading UI before downloading and initializing the engine/WASM.
-    void import('../game/ClothLab').then(({ ClothLab }) => {
-      if (cancelled || !host.current) return
-      game = new ClothLab(host.current, initial, undefined, telemetry => telemetrySink.current(telemetry), () => setMenu(true))
-      lab.current = game
-      setReady(true)
-    }).catch(reason => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason))
-    })
-    return () => {
-      cancelled = true
-      game?.dispose()
-      if (lab.current === game) lab.current = null
-    }
+    const sync = () => setFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', sync)
+    return () => document.removeEventListener('fullscreenchange', sync)
+  }, [])
+
+  const pauseGame = useCallback(() => {
+    lab.current?.update(pausedSettings)
+    setPhase('paused')
   }, [])
 
   useEffect(() => {
-    lab.current?.update({ ...initial, playing: !menu })
-    if (menu) dialog.current?.focus()
-    else lab.current?.focusGame()
-  }, [menu, ready])
-  useEffect(() => { lab.current?.setNight(night) }, [night, ready])
-  useEffect(() => { lab.current?.setMuted(muted) }, [muted, ready])
-  useEffect(() => {
+    if (!playing) return
     const keydown = (event: KeyboardEvent) => {
-      if (event.code === 'Escape' && !event.repeat) {
-        event.preventDefault()
-        setMenu(current => !current)
-      }
-      if (event.code === 'Tab' && dialog.current) {
-        const buttons = [...dialog.current.querySelectorAll<HTMLElement>('button:not(:disabled), summary')]
-        const first = buttons[0], last = buttons[buttons.length - 1]
-        if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
-          event.preventDefault(); last?.focus()
-        } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialog.current)) {
-          event.preventDefault(); first?.focus()
-        }
-      }
+      if (event.code !== 'Escape' || event.repeat || event.defaultPrevented) return
+      event.preventDefault()
+      pauseGame()
     }
-    const visibility = () => { if (document.hidden) setMenu(true) }
-    const blur = () => setMenu(true)
-    const syncFullscreen = () => setFullscreen(Boolean(document.fullscreenElement))
+    const visibility = () => { if (document.hidden) pauseGame() }
     window.addEventListener('keydown', keydown)
-    window.addEventListener('blur', blur)
+    window.addEventListener('blur', pauseGame)
     document.addEventListener('visibilitychange', visibility)
-    document.addEventListener('fullscreenchange', syncFullscreen)
     return () => {
       window.removeEventListener('keydown', keydown)
-      window.removeEventListener('blur', blur)
+      window.removeEventListener('blur', pauseGame)
       document.removeEventListener('visibilitychange', visibility)
-      document.removeEventListener('fullscreenchange', syncFullscreen)
     }
-  }, [])
+  }, [pauseGame, playing])
+
+  const startGame = async () => {
+    setPhase('loading')
+    try {
+      const { ClothLab } = await import('../game/ClothLab')
+      if (!host.current) return
+      const active = !document.hidden && document.hasFocus()
+      lab.current = new ClothLab(host.current, active ? initial : pausedSettings,
+        telemetry => telemetrySink.current?.(telemetry), pauseGame)
+      setPhase(active ? 'playing' : 'paused')
+      registerServiceWorker()
+    } catch (reason) {
+      console.error('Game initialization failed:', reason)
+      setLoadError('بازی بارگیری نشد. اتصال اینترنت و پشتیبانی مرورگر از WebGL 2 را بررسی کن.')
+      setPhase('title')
+    }
+  }
 
   const resumeGame = (nextView: CameraView = view) => {
-    if (nextView !== view) lab.current?.setCameraView(nextView)
-    lab.current?.update({ ...initial, playing: true })
-    lab.current?.focusGame()
-    if (nextView === 'player' && window.matchMedia('(pointer: fine)').matches) lab.current?.lockPointer()
+    const game = lab.current
+    if (!game) return
+    dialog.current?.close()
+    if (nextView !== view) game.setCameraView(nextView)
+    if (paused) game.update(initial)
+    if (nextView === 'player' && window.matchMedia('(pointer: fine)').matches) game.lockPointer()
+    else game.focusGame()
     setView(nextView)
-    setMenu(false)
+    setPhase('playing')
   }
 
   const toggleFullscreen = async () => {
+    setFullscreenError('')
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
       else await document.documentElement.requestFullscreen()
-    } catch { setError('حالت تمام‌صفحه در این مرورگر در دسترس نیست.') }
+    } catch { setFullscreenError('حالت تمام‌صفحه در این مرورگر در دسترس نیست.') }
   }
 
-  const showReticle = ready && !menu && view === 'player'
+  const settings = { night, muted, fullscreen, fullscreenError, install, onFullscreen: toggleFullscreen,
+    onNight: () => setNight(current => !current), onMute: () => setMuted(current => !current) }
+  const showReticle = playing && view === 'player'
 
   return <main className="game-shell" onContextMenuCapture={event => {
     if (event.target instanceof Element && event.target.closest('button, summary')) event.preventDefault()
   }}>
-    <section className="game-world" aria-label="بازی نگهبان شهر">
+    <section className="game-world" aria-label="بازی کچل‌من" inert={!started}>
       <div ref={host} className="canvas-host" />
       {showReticle && <div className="aim-reticle" aria-hidden="true" />}
       {showReticle && <div className="mouse-look-hint">برای کنترل دوربین روی صحنه کلیک کنید</div>}
     </section>
 
-    <div className="game-interface" inert={menu || !ready}>
+    {!started && <StartScreen loading={phase === 'loading'} error={loadError} settings={settings} onStart={startGame} />}
+
+    {started && <div className="game-interface" inert={paused}>
       <header className="game-header">
         <div className="game-brand">
-          <img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} width="36" height="36" alt="" />
-          <strong>نگهبان شهر</strong>
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} width="34" height="34" alt="" />
+          <strong>کچل‌من</strong>
         </div>
         <button className="menu-trigger" type="button" aria-label="باز کردن منوی بازی"
-          aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(true)}>
+          aria-haspopup="dialog" aria-expanded={paused} onClick={pauseGame}>
           <span className="menu-lines" aria-hidden="true" /> منو <kbd>Esc</kbd>
         </button>
       </header>
@@ -124,19 +134,10 @@ export default function App() {
         بازگشت به شخصیت <span aria-hidden="true">↗</span>
       </button>}
 
-      <GameHUD lab={lab} telemetrySink={telemetrySink} active={ready && !menu} view={view} onOpenMap={() => resumeGame('city')} />
-    </div>
-
-    {ready && menu && <PauseMenu dialog={dialog} view={view} night={night} muted={muted} fullscreen={fullscreen}
-      install={install} onResume={resumeGame} onNight={() => setNight(current => !current)}
-      onMute={() => { lab.current?.setMuted(!muted); setMuted(!muted) }}
-      onFullscreen={toggleFullscreen} onReset={() => { lab.current?.reset(); resumeGame('player') }} />}
-
-    {!ready && <div className="game-loading" role="status">
-      <Wings />
-      <strong>{error ? 'بارگذاری انجام نشد' : 'در حال آماده‌سازی شهر'}</strong>
-      {error && <span>{error}</span>}
+      <GameHUD lab={lab} telemetrySink={telemetrySink} active={playing} view={view} onOpenMap={() => resumeGame('city')} />
     </div>}
-    {ready && error && <button type="button" className="game-notice" onClick={() => setError('')}>{error} ×</button>}
+
+    {paused && <PauseMenu dialog={dialog} view={view} settings={settings} onResume={resumeGame}
+      onReset={() => { lab.current?.reset(); resumeGame('player') }} />}
   </main>
 }

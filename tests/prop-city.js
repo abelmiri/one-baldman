@@ -1,5 +1,6 @@
 async page => {
   await page.reload();
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.game-loading').waitFor({ state: 'detached' });
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { registerServiceWorker } from './registerServiceWorker'
 
 interface InstallPrompt extends Event {
   prompt(): Promise<void>
@@ -45,7 +46,11 @@ export function useInstall() {
 
   const install = async () => {
     const prompt = pending.current
-    if (!prompt) { setHelp(current => !current); return }
+    if (!prompt) {
+      registerServiceWorker()
+      setHelp(current => !current)
+      return
+    }
     setBusy(true)
     setMessage('')
     pending.current = null

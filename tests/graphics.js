@@ -4,6 +4,7 @@ async page => {
   const onError = message => { if (message.type() === 'error') errors.push(message.text()) };
   page.on('console', onError);
   await page.goto(new URL(page.url()).origin);
+  await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
   await page.locator('.scene-canvas').waitFor();
   const results = await page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
@@ -92,6 +93,7 @@ async page => {
   await page.route(atlasPattern, route => route.abort());
   try {
     await page.reload();
+    await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();
     await page.locator('.game-loading').waitFor({ state: 'detached' });
     results.fallback = await page.evaluate(() => {
       const root = document.getElementById('root');

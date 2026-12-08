@@ -161,7 +161,6 @@ export class ClothLab {
   private sunOffset = new THREE.Vector3(-75, 140, 65)
 
   constructor(private host: HTMLElement, settings: Settings,
-    private onSitChange: (sitting: boolean) => void = () => {},
     private onTelemetry: (telemetry: FlightTelemetry) => void = () => {},
     private onPointerUnlock: () => void = () => {}) {
     this.settings = { ...settings }
@@ -173,11 +172,12 @@ export class ClothLab {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.domElement.className = 'scene-canvas'
     this.renderer.domElement.tabIndex = 0
-    this.renderer.domElement.setAttribute('aria-label', 'بازی شهر ساحلی؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F لیزر چشم، G فوت پرقدرت، X رهاشدن؛ کلیک برای کنترل موس و Escape برای منو')
+    this.renderer.domElement.setAttribute('aria-label', 'کچل‌من؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F لیزر چشم، G فوت پرقدرت، X رهاشدن؛ کلیک برای کنترل موس و Escape برای منو')
     host.appendChild(this.renderer.domElement)
 
     this.camera.position.set(0, 250, 190)
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enabled = settings.playing
     this.controls.enableDamping = true
     this.controls.enablePan = false
     this.controls.minDistance = 4
@@ -655,7 +655,6 @@ export class ClothLab {
   setTouchDirection(direction: MovementDirection, pressed: boolean) {
     if (pressed && this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering) {
       this.touchDirections.add(direction)
-      if (this.settings.sitting) this.onSitChange(false)
     } else this.touchDirections.delete(direction)
   }
 
@@ -775,7 +774,6 @@ export class ClothLab {
     if (MOVEMENT_KEYS.has(event.code) || event.code === 'Space' || event.code === 'KeyC' || event.code === 'KeyF' || event.code === 'KeyG' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
       this.keys.add(event.code)
       event.preventDefault()
-      if (MOVEMENT_KEYS.has(event.code) && this.settings.sitting) this.onSitChange(false)
     }
   }
 

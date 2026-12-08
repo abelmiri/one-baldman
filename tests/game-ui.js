@@ -13,8 +13,13 @@ async page => {
       await route.continue();
     });
     await mobile.goto(baseURL,{waitUntil:'domcontentloaded'});
-    await mobile.locator('.game-loading').waitFor();
-    assert(await mobile.locator('.game-loading').isVisible(),'loading screen missing before engine');
+    await mobile.getByRole('heading',{name:'کچل‌من',exact:true}).waitFor();
+    const cover = mobile.locator('.start-art img');
+    await cover.evaluate(image => image.decode());
+    assert(await cover.isVisible(),'start artwork missing');
+    assert(!releaseEngine && await mobile.locator('.scene-canvas').count() === 0,'engine initialized on the title screen');
+    await mobile.getByRole('button',{name:'شروع بازی',exact:true}).tap();
+    await mobile.getByRole('button',{name:'در حال آماده‌سازی شهر…',exact:true}).waitFor();
     const deadline = Date.now() + 10000;
     while(!releaseEngine) {
       if(Date.now() > deadline) throw Error('engine module request was not intercepted');
@@ -66,6 +71,7 @@ async page => {
     await mobile.screenshot({path:'output/playwright/optimization-menu.png'});
     await mobile.keyboard.press('Tab');
     assert(await mobile.evaluate(()=>!!document.activeElement.closest('[role="dialog"]')),'focus escaped menu');
+    await mobile.getByText('تنظیمات',{exact:true}).click();
     await mobile.getByRole('switch',{name:'حالت شب'}).click();
     await mobile.getByRole('button',{name:'ادامهٔ بازی'}).click();
     await mobile.setViewportSize({width:844,height:390});
@@ -79,7 +85,7 @@ async page => {
     await back.tap();
     await mobile.getByRole('button',{name:'باز کردن نقشهٔ شهر'}).waitFor();
     assert(errors.length===0,'browser errors: '+errors.join('; '));
-    return {passed:true,loadingBeforeEngine:true,multitouch:held,touchReleased:released,touchLaser:true,touchLandingReleasesInput:true,touchReleaseRecovery:true,pause:true,focusTrap:true,landscapeTargets:sizes,map:true,errors};
+    return {passed:true,loadingBeforeEngine:true,startArtwork:true,multitouch:held,touchReleased:released,touchLaser:true,touchLandingReleasesInput:true,touchReleaseRecovery:true,pause:true,focusTrap:true,landscapeTargets:sizes,map:true,errors};
   } finally {
     await context.close();
     await page.bringToFront();

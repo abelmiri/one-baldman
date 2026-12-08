@@ -61,3 +61,11 @@ Technical references used for implementation:
 and [Rapier joint motors](https://rapier.rs/docs/user_guides/javascript/joints/).
 The protective reflex is an authored game behavior using bounded joint
 forces; it is not a biomechanical or medical simulation.
+
+# Start screen artwork
+
+`kachal-man-cover.webp` (1536 × 1024) and `kachal-man-cover-small.webp`
+(864 × 576) were generated with the built-in ImageGen tool and encoded as
+WebP for the responsive title screen.
+
+> Landscape 3:2 key art for the start screen of the original 3D superhero sandbox game کچل‌من. One unmistakably bald adult male superhero in a textured vivid cobalt-blue fitted suit, scarlet cape and boots, and simple small gold wing-and-star chest emblem, bursting straight through the middle floors of a concrete-and-glass coastal city building, flying forward out of a huge jagged hole. His two eyes emit distinct hot coral laser beams directed diagonally toward the lower left into open sky, no other people. Lots of destruction trailing behind him: collapsed walls, fractured concrete slabs and glass scattering, rolling peach dust and small bright sparks. Original polished stylized 3D video-game key art, dynamic low three-quarter camera, bright warm sunny afternoon, saturated cyan sky and sea, coral and honey-gold light against cool blues. Hero framed slightly left of center, bald head around x=47% y=34%, expressive determined face, silhouette and cape clearly readable in a centered crop for mobile, trail of destruction rising behind him. Full-bleed artwork, no graphic overlay, no lettering or typography, no logo, no blood. Compose the image as a standalone cinematic scene; game UI will be in a separate panel.
