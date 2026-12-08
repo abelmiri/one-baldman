@@ -17,9 +17,9 @@ const CELL_SIZE = 12
 const RENDER_CELL_SIZE = 64
 const cellKey = (x: number, z: number) => (x + 1024) * 2048 + z + 1024
 const C = {
-  grass: '#64883b', lawn: '#719742', hedge: '#365e30', leaf: '#40752f', lime: '#729e35',
-  bark: '#765039', stone: '#d9cbb1', path: '#d5c6a8', road: '#555a61', white: '#f3ead5',
-  trim: '#eddfc3', glass: '#355966', roof: '#526574', brick: '#b77452', metal: '#344b4b',
+  grass: '#70a64b', lawn: '#83b854', hedge: '#38723f', leaf: '#468741', lime: '#94bd43',
+  bark: '#765039', stone: '#e5d4b8', path: '#ead3ad', road: '#535c70', white: '#fff2db',
+  trim: '#f3e5cd', glass: '#38718a', roof: '#536780', brick: '#cb7b5d', metal: '#344b4b',
 }
 
 /** A deterministic, instanced, world-scale interpretation of the reference map. */
@@ -80,7 +80,7 @@ export class City {
           float wave = sin(p.x * .7 + sin(p.y * .32 + time) * 1.8 + time * 1.2);
           float detail = sin(p.y * 1.3 - p.x * .6 + time * .9);
           float crest = smoothstep(.91, 1., wave * detail);
-          vec3 c = mix(vec3(.012,.19,.24), vec3(.02,.34,.4), .5 + .16 * wave);
+          vec3 c = mix(vec3(.011,.19,.35), vec3(.027,.43,.57), .5 + .16 * wave);
           c += crest * .045; c *= mix(1., .32, night);
           gl_FragColor = vec4(c,1.);
           #include <tonemapping_fragment>
@@ -662,7 +662,7 @@ export class City {
   }
 
   private neighborhoods() {
-    for (const [i, color] of ['#ac6c4d', '#d3ac6c', '#b7a280', '#be805c', '#d2b587'].entries()) {
+    for (const [i, color] of ['#d18369', '#e3b46b', '#92bdbe', '#dd917d', '#d4c48f'].entries()) {
       this.building(28 + i * 9.25, -9, 8.8, 13 + (i % 2), 2 + Number(i === 0), color, true)
     }
     this.building(39, 35, 21, 19, 5, '#ad7958')
@@ -672,13 +672,13 @@ export class City {
       this.tree(x, 45, .85)
       this.flowers(x, 39, 2)
     }
-    this.house(-65, 29, '#e3cea4', '#b06754')
-    this.house(-64, 51, '#a9bbc0', '#556a7d')
-    this.house(-57, 70, '#d5b99d', '#b56e57', -.4)
-    this.house(-29, 34, '#b1c2c2', '#546a80')
-    this.house(-14, 34, '#d5b487', '#927861')
-    this.house(1, 34, '#d3b69a', '#a55c4b')
-    for (const [i, color] of ['#b6c6c5', '#e1c2a1', '#d8cdb1'].entries()) {
+    this.house(-65, 29, '#f4d59e', '#c47762')
+    this.house(-64, 51, '#99c6df', '#556a7d')
+    this.house(-57, 70, '#ecc2a8', '#b56e57', -.4)
+    this.house(-29, 34, '#a8d1c5', '#546a80')
+    this.house(-14, 34, '#e8c178', '#927861')
+    this.house(1, 34, '#ecc1aa', '#bb6b52')
+    for (const [i, color] of ['#a8cdcb', '#efc39c', '#dfd1a5'].entries()) {
       this.house(-24 + i * 30, 69, color, ['#59788a', '#ae6958', '#5b6972'][i], 0, 8.2)
     }
     for (const [i, color] of ['#d7c5a1', '#c3c9b1', '#d2ba97'].entries()) {

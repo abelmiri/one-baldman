@@ -11,15 +11,15 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   const { textures, dispose } = acquireHeroTextures(invalidate)
   const material = (color: string, roughness = .6, metalness = .02) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness })
-  const blue = new THREE.MeshPhysicalMaterial({ color: '#24478c', roughness: .91, metalness: 0,
+  const blue = new THREE.MeshPhysicalMaterial({ color: '#2861bc', roughness: .91, metalness: 0,
     map: textures.suitColor, normalMap: textures.suitNormal, normalScale: new THREE.Vector2(.32, .32),
     roughnessMap: textures.suitRoughness, sheen: .32, sheenColor: '#7798cb', sheenRoughness: .85 })
   const seam = material('#183d91', .8)
-  const red = new THREE.MeshPhysicalMaterial({ color: '#9c2431', roughness: .65,
+  const red = new THREE.MeshPhysicalMaterial({ color: '#bd2d3e', roughness: .65,
     map: textures.suitColor, normalMap: textures.suitNormal, normalScale: new THREE.Vector2(.18, .18),
     roughnessMap: textures.suitRoughness, clearcoat: .13, clearcoatRoughness: .6 })
   const redDark = material('#871728', .65)
-  const capeRed = new THREE.MeshPhysicalMaterial({ color: '#b51e2b', roughness: .88,
+  const capeRed = new THREE.MeshPhysicalMaterial({ color: '#d52e3e', roughness: .88,
     sheen: 1, sheenColor: '#df5550', sheenRoughness: .78, side: THREE.DoubleSide })
   const gold = material('#f5bd43', .3, .65)
   const goldLight = material('#ffe19a', .28, .5)

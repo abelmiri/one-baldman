@@ -56,6 +56,9 @@ const CAMERA_DEFAULT_ZOOM = 1.2
 const CAMERA_GROUNDED_ZOOM = 1.22
 const CAMERA_INTERIOR_ZOOM = 1.3
 const CAMERA_GROUND_CLEARANCE = .35
+const DAY_SKY = '#77cbfa'
+const DAY_AMBIENT = '#e2f5ff'
+const DAY_SUN = '#fff0d6'
 const vector = (x: number, y: number, z: number) => ({ x, y, z })
 const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'])
 
@@ -91,13 +94,13 @@ function capeDescription() {
 export class ClothLab {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
-  private sky = new THREE.Color('#a9d5d9')
+  private sky = new THREE.Color(DAY_SKY)
   private fog = new THREE.Fog(this.sky, 450, 1100)
   private touchDevice = window.matchMedia('(pointer: coarse)').matches
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 1600)
   private city: City
   private cameraView: CameraView = 'player'
-  private ambient = new THREE.HemisphereLight('#fff4d8', '#65826a', 1.6)
+  private ambient = new THREE.HemisphereLight(DAY_AMBIENT, '#799b73', 1.6)
   private controls: OrbitControls
   private world: RAPIER.World | null = null
   private cloth: RAPIER.SoftBody | null = null
@@ -154,7 +157,7 @@ export class ClothLab {
   private followOffset = new THREE.Vector3()
   private cameraRight = new THREE.Vector3()
   private cameraZoom = 1
-  private keyLight = new THREE.DirectionalLight('#fff0cf', 3)
+  private keyLight = new THREE.DirectionalLight(DAY_SUN, 3)
   private sunOffset = new THREE.Vector3(-75, 140, 65)
 
   constructor(private host: HTMLElement, settings: Settings,
@@ -188,7 +191,7 @@ export class ClothLab {
     this.scene.fog = this.fog
     this.scene.add(this.ambient)
     const key = this.keyLight
-    key.position.set(-75, 140, 65)
+    key.position.copy(this.sunOffset)
     key.castShadow = true
     const shadowSize = this.touchDevice ? 1024 : 2048
     key.shadow.mapSize.set(shadowSize, shadowSize)
@@ -639,11 +642,11 @@ export class ClothLab {
 
   setNight(night: boolean) {
     this.city.setNight(night)
-    this.ambient.color.set(night ? '#8cadd6' : '#fff4d8')
+    this.ambient.color.set(night ? '#8cadd6' : DAY_AMBIENT)
     this.ambient.intensity = night ? .85 : 1.6
-    this.keyLight.color.set(night ? '#9cb7df' : '#fff0cf')
+    this.keyLight.color.set(night ? '#9cb7df' : DAY_SUN)
     this.keyLight.intensity = night ? .8 : 3
-    const sky = night ? '#142b40' : '#a9d5d9'
+    const sky = night ? '#142b40' : DAY_SKY
     this.sky.set(sky)
     this.fog.color.set(sky)
     this.invalidate()

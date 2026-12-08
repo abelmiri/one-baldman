@@ -85,7 +85,7 @@ export class CapeSurface {
     this.weave.generateMipmaps = true
     this.weave.needsUpdate = true
     this.material = new THREE.MeshPhysicalMaterial({
-      color: '#b51e2b', side: THREE.DoubleSide, vertexColors: true,
+      color: '#d52e3e', side: THREE.DoubleSide, vertexColors: true,
       roughness: .94, metalness: 0, sheen: 1, sheenColor: '#df5550', sheenRoughness: .9,
       bumpMap: this.weave, bumpScale: .003,
     })
