@@ -186,15 +186,24 @@ export function connectedGroups(solids: LaserSolid[], connections: SolidConnecti
 }
 
 export function solidGeometry(solids: LaserSolid[], center: THREE.Vector3) {
-  let count = 0
-  for (const { faces } of solids) for (const { points } of faces) count += (points.length - 2) * 9
-  const positions = new Float32Array(count), colors = new Float32Array(count), normals = new Float32Array(count)
+  let vertices = 0, triangles = 0
+  for (const { faces } of solids) for (const { points } of faces) {
+    vertices += points.length
+    triangles += points.length - 2
+  }
+  const positions = new Float32Array(vertices * 3), colors = new Float32Array(vertices * 3), normals = new Float32Array(vertices * 3)
+  const indices = vertices <= 65535 ? new Uint16Array(triangles * 3) : new Uint32Array(triangles * 3)
   const normal = new THREE.Vector3(), edge = new THREE.Vector3()
-  let offset = 0
+  let offset = 0, index = 0
   for (const { faces } of solids) for (const { points, color } of faces) {
     normal.subVectors(points[1], points[0]).cross(edge.subVectors(points[2], points[0])).normalize()
-    for (let i = 1; i < points.length - 1; i++) for (let j = 0; j < 3; j++) {
-      const p = points[j === 0 ? 0 : j === 1 ? i : i + 1]
+    const first = offset / 3
+    for (let i = 1; i < points.length - 1; i++) {
+      indices[index++] = first
+      indices[index++] = first + i
+      indices[index++] = first + i + 1
+    }
+    for (const p of points) {
       positions[offset] = p.x - center.x; positions[offset + 1] = p.y - center.y; positions[offset + 2] = p.z - center.z
       colors[offset] = color.r; colors[offset + 1] = color.g; colors[offset + 2] = color.b
       normals[offset] = normal.x; normals[offset + 1] = normal.y; normals[offset + 2] = normal.z
@@ -205,6 +214,7 @@ export function solidGeometry(solids: LaserSolid[], center: THREE.Vector3) {
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1))
   geometry.computeBoundingSphere()
   return geometry
 }

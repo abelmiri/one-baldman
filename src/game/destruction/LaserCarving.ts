@@ -14,11 +14,16 @@ export type CarveInput = {
   fragmentLimit?: number
   shatterAt?: THREE.Vector3
 }
+export type CarveSnapshot = { job: number; source: number; group: number }
+export type CarveRequest = { id: number; sources: (CarveInput | (Omit<CarveInput, 'solids' | 'connections'> & { snapshot: CarveSnapshot }))[] }
+  | { release: number }
+export type CarveReply = { id: number; results: CarveOutput[] } | { id: number; error: string }
 export type ConvexMeshData = { vertices: Float32Array; indices: Uint32Array }
 const MAX_RUBBLE_COLLIDERS = 8
 export type CarveOutput = {
   solids: (number | LaserSolid)[]; groups: number[][]; edges: Uint32Array
-  geometry: { position: Float32Array; color: Float32Array; normal: Float32Array; sphere: { center: number[]; radius: number } }[]
+  geometry: { position: Float32Array; color: Float32Array; normal: Float32Array; index: Uint16Array | Uint32Array
+    sphere: { center: number[]; radius: number }; bounds: { min: number[]; max: number[] } }[]
   localSolids: (LaserSolid[] | null)[]
   physics: (ConvexMeshData | null)[][]
   groupInfo: { center: number[]; grounded: boolean; preserve: boolean; edges: Uint32Array }[]
@@ -112,10 +117,13 @@ export function carve(input: CarveInput): CarveOutput {
     groupInfo.push({ center: center.toArray(), grounded, preserve, edges: new Uint32Array(localEdges) })
     localSolids.push(!grounded && !preserve ? cells.map(cell => translatedSolid(cell, center.clone().negate())) : null)
     const mesh = solidGeometry(cells, center)
+    mesh.computeBoundingBox()
     const buffers = {
       position: mesh.getAttribute('position').array as Float32Array,
       color: mesh.getAttribute('color').array as Float32Array,
       normal: mesh.getAttribute('normal').array as Float32Array,
+      index: mesh.index!.array as Uint16Array | Uint32Array,
+      bounds: { min: mesh.boundingBox!.min.toArray(), max: mesh.boundingBox!.max.toArray() },
       sphere: { center: mesh.boundingSphere!.center.toArray(), radius: mesh.boundingSphere!.radius },
     }
     mesh.dispose()
@@ -149,6 +157,8 @@ export function carveGeometry(buffers: CarveOutput['geometry'][number]) {
   geometry.setAttribute('position', new THREE.BufferAttribute(buffers.position, 3))
   geometry.setAttribute('color', new THREE.BufferAttribute(buffers.color, 3))
   geometry.setAttribute('normal', new THREE.BufferAttribute(buffers.normal, 3))
+  geometry.setIndex(new THREE.BufferAttribute(buffers.index, 1))
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3().fromArray(buffers.sphere.center), buffers.sphere.radius)
+  geometry.boundingBox = new THREE.Box3(new THREE.Vector3().fromArray(buffers.bounds.min), new THREE.Vector3().fromArray(buffers.bounds.max))
   return geometry
 }

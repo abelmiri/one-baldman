@@ -3,7 +3,7 @@ import RAPIER from '@dimforge/rapier3d'
 import { FireEffects } from '../effects/FireEffects'
 import { DestructionArchive, type ArchivedChunk } from './DestructionArchive'
 import { breakWeakBuildingConnections } from './BuildingSupport'
-import { carveGeometry, collisionCells, reviveSolid, shotCutter, type CarveInput, type CarveOutput, type ConvexMeshData } from './LaserCarving'
+import { carveGeometry, collisionCells, reviveSolid, shotCutter, type CarveInput, type CarveOutput, type CarveReply, type CarveRequest, type CarveSnapshot, type ConvexMeshData } from './LaserCarving'
 import { buildingFragments, fragmentConnections, MAX_BUILDING_FRAGMENTS } from './BuildingFragments'
 import { clipSolid, laserSolid, solidGeometry, connectedGroups, translatedSolid, type LaserSolid, type SolidConnections } from './LaserGeometry'
 
@@ -28,12 +28,12 @@ type Burn = {
   worldPoint: THREE.Vector3; worldDirection: THREE.Vector3; worldNormal: THREE.Vector3
 }
 type CarveJob = {
-  owner: Destructible; burns: Burn[]
+  id: number; owner: Destructible; burns: Burn[]
   blast?: Burn
   sources: { chunk?: Chunk; solids: LaserSolid[]; input: CarveInput }[]
   staged: Map<LaserSolid, RAPIER.Collider>; stagedBodies: Set<RAPIER.RigidBody>
   results?: CarveOutput[]; error?: string
-  preparing?: Generator<void, PreparedSource[]>; prepared?: PreparedSource[]
+  preparing?: Generator<void, (PreparedSource | null)[]>; prepared?: (PreparedSource | null)[]
 }
 type PreparedSource = {
   solids: LaserSolid[]; connections: SolidConnections; prepared: PreparedCarve
@@ -91,6 +91,9 @@ export class LaserDestruction {
   private burnTime = 0
   private carveWorker?: Worker
   private carveJob?: CarveJob
+  private nextCarveId = 0
+  private workerSnapshot?: number
+  private carveSnapshots = new WeakMap<LaserSolid[], CarveSnapshot>()
   private stagedColliders?: Map<LaserSolid, RAPIER.Collider>
   private physicsMeshes = new WeakMap<LaserSolid, ConvexMeshData>()
   private archive = new DestructionArchive()
@@ -438,19 +441,38 @@ export class LaserDestruction {
         return { positions, matrix: pose.clone().multiply(part.matrix).elements, color: part.color.toArray() }
       })
     }
-    const job: CarveJob = { owner, burns, blast, sources, staged: new Map(), stagedBodies: new Set() }
+    const job: CarveJob = { id: this.nextCarveId++, owner, burns, blast, sources, staged: new Map(), stagedBodies: new Set() }
     this.carveJob = job
-    if (!this.carveWorker) {
-      const worker = new Worker(new URL('./LaserWorker.ts', import.meta.url), { type: 'module' })
-      this.carveWorker = worker
-      worker.onmessage = (event: MessageEvent<{ results?: CarveOutput[]; error?: string }>) => {
-        if (this.carveWorker !== worker || !this.carveJob) return
-        this.carveJob.results = event.data.results
-        this.carveJob.error = event.data.error
+    try {
+      if (!this.carveWorker) {
+        const worker = new Worker(new URL('./LaserWorker.ts', import.meta.url), { type: 'module' })
+        this.carveWorker = worker
+        worker.onmessage = ({ data }: MessageEvent<CarveReply>) => {
+          const current = this.carveJob
+          if (this.carveWorker !== worker || current?.id !== data.id) return
+          if ('error' in data) current.error = data.error
+          else {
+            current.results = data.results
+            this.workerSnapshot = data.id
+          }
+        }
+        worker.onerror = event => {
+          if (this.carveWorker === worker && this.carveJob) this.carveJob.error = event.message || 'Worker failed to load'
+        }
+        worker.onmessageerror = () => {
+          if (this.carveWorker === worker && this.carveJob) this.carveJob.error = 'Could not read carve result'
+        }
       }
-      worker.onerror = event => { if (this.carveWorker === worker && this.carveJob) this.carveJob.error = event.message }
+      const request: CarveRequest = { id: job.id, sources: sources.map(({ input, solids }) => {
+        const snapshot = this.carveSnapshots.get(solids)
+        if (!snapshot || snapshot.job !== this.workerSnapshot) return input
+        const { solids: _solids, connections: _connections, ...parameters } = input
+        return { ...parameters, snapshot }
+      }) }
+      this.carveWorker.postMessage(request)
+    } catch (error) {
+      job.error = String(error)
     }
-    this.carveWorker.postMessage(sources.map(source => source.input))
   }
 
   private finishCarve() {
@@ -465,7 +487,7 @@ export class LaserDestruction {
       this.carveJob = undefined
       return
     }
-    if (job.results && !job.prepared) {
+    if (!job.error && job.results && !job.prepared) {
       job.preparing ??= this.prepareCarve(job)
       const deadline = performance.now() + 2
       do {
@@ -474,33 +496,24 @@ export class LaserDestruction {
       } while (performance.now() < deadline)
       if (!job.prepared) return
     }
-    if (job.burns.some(burn => this.burns.includes(burn) && burn.elapsed < burn.duration - 1e-8)) return
+    if (!job.error && job.burns.some(burn => this.burns.includes(burn) && burn.elapsed < burn.duration - 1e-8)) return
     this.carveJob = undefined
     const completed = new Set(job.burns)
     if (job.error) {
       this.clearCarving()
       this.discardStaged(job)
       console.error('Laser carving worker failed:', job.error)
-      if (job.burns.some(burn => burn.duration === 0)) {
-        // Contact destruction must never freeze rendering by falling back to synchronous CSG.
-        for (const burn of job.burns) burn.workerFailures = (burn.workerFailures ?? 0) + 1
-        this.burns = this.burns.filter(burn => !completed.has(burn) || burn.workerFailures! < 3)
-        return
-      }
-      this.burns = this.burns.filter(burn => !completed.has(burn))
-      this.cutMany(job.burns.flatMap(burn => {
-        const collider = burn.target.colliders[0]
-        return collider ? [{ collider, point: burn.worldPoint, direction: burn.worldDirection, eye: -1,
-          radius: burn.radius, depth: burn.depth, surfaceNormal: burn.worldNormal }] : []
-      }), false)
+      // Retry from the live building. A synchronous fallback can stall the entire frame.
+      for (const burn of job.burns) burn.workerFailures = (burn.workerFailures ?? 0) + 1
+      this.burns = this.burns.filter(burn => !completed.has(burn) || burn.workerFailures! < 3)
       return
     }
     this.burns = this.burns.filter(burn => !completed.has(burn))
     this.stagedColliders = job.staged
     job.sources.forEach((source, i) => {
-      const result = job.results![i]
-      if (source.chunk && result.solids.length === source.solids.length && result.solids.every((cell, index) => cell === index)) return
-      const { solids, connections, prepared } = job.prepared![i]
+      const replacement = job.prepared![i]
+      if (!replacement) return
+      const { solids, connections, prepared } = replacement
       const chunk = source.chunk ?? this.activate(job.owner, source.solids)!
       chunk.connections = connections
       const shot = source.input.shots[source.input.shots.length - 1]
@@ -511,6 +524,9 @@ export class LaserDestruction {
         contact.applyQuaternion(rotation).add(chunk.body.translation()); direction.applyQuaternion(rotation)
       }
       this.rebuild(chunk, solids, direction, contact, prepared, job.blast?.blastSpeed)
+      for (const [group, cells] of prepared.groups.entries()) {
+        this.carveSnapshots.set(prepared.localSolids[group] ?? cells, { job: job.id, source: i, group })
+      }
       for (const body of prepared.bodies) if (body) job.stagedBodies.delete(body)
     })
     this.stagedColliders = undefined
@@ -524,10 +540,17 @@ export class LaserDestruction {
   }
 
   /** Hydrate worker results within a small per-frame CPU budget before the fuse expires. */
-  private *prepareCarve(job: CarveJob): Generator<void, PreparedSource[]> {
-    const prepared: PreparedSource[] = []
+  private *prepareCarve(job: CarveJob): Generator<void, (PreparedSource | null)[]> {
+    const prepared: (PreparedSource | null)[] = []
     for (let sourceIndex = 0; sourceIndex < job.sources.length; sourceIndex++) {
       const result = job.results![sourceIndex], source = job.sources[sourceIndex]
+      if (source.chunk && result.solids.length === source.solids.length && result.solids.every((cell, index) => cell === index)) {
+        if (result.groupInfo[0]?.preserve && result.groups[0].every((cell, index) => cell === index)) {
+          this.carveSnapshots.set(source.solids, { job: job.id, source: sourceIndex, group: 0 })
+        }
+        prepared.push(null)
+        continue
+      }
       const solids: LaserSolid[] = []
       for (let i = 0; i < result.solids.length; i++) {
         const cell = result.solids[i]
@@ -596,8 +619,17 @@ export class LaserDestruction {
   private clearCarving() {
     this.carveWorker?.terminate()
     this.carveWorker = undefined
+    this.workerSnapshot = undefined
     this.carveJob = undefined
     this.stagedColliders = undefined
+  }
+
+  private releaseCarveSnapshot(solids: LaserSolid[]) {
+    const snapshot = this.carveSnapshots.get(solids)
+    if (!snapshot || snapshot.job !== this.workerSnapshot) return
+    const request: CarveRequest = { release: snapshot.job }
+    this.carveWorker?.postMessage(request)
+    this.workerSnapshot = undefined
   }
 
   private attachBurn(burn: Burn, target: Destructible | Chunk) {
@@ -861,6 +893,7 @@ export class LaserDestruction {
       return
     }
     chunk.archiveKey = key
+    this.releaseCarveSnapshot(solids)
     chunk.solids = []
     chunk.connections.clear()
     chunk.cells.clear()
@@ -1190,6 +1223,7 @@ export class LaserDestruction {
     for (const burn of this.burns) if (burn.duration > 0) this.drawBurn(mark++, burn)
     this.burnMarks.count = mark
     for (const chunk of expired) {
+      this.releaseCarveSnapshot(chunk.solids)
       if (chunk.archiveKey) void this.archive.remove(chunk.archiveKey)
       for (const collider of chunk.colliders) this.targets.delete(collider.handle)
       this.world.removeRigidBody(chunk.body!)

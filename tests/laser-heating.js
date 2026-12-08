@@ -78,7 +78,16 @@ async page => {
       world.step();
       assert(world.castRay(new R.Ray({ x: 0, y: 2, z: -5 }, axis), 10, true), 'disabled staged colliders changed the wall before melting');
       assert(!building.damaged && original.isValid(), 'burning point melted before 1.5 seconds');
-      heat.update(1 / 60, false, head, camera, world, destruction); await settle(); world.step();
+      const worker = destruction.carveWorker, send = worker.postMessage;
+      let reusedSnapshot = false;
+      worker.postMessage = function (request) {
+        reusedSnapshot ||= request.sources?.some(source => source.snapshot && !('solids' in source)) ?? false;
+        return send.call(this, request);
+      };
+      try {
+        heat.update(1 / 60, false, head, camera, world, destruction); await settle(); world.step();
+      } finally { worker.postMessage = send }
+      assert(reusedSnapshot, 'the second melt copied the damaged building back to the worker');
       assert(building.damaged && !original.isValid(), 'first point did not melt autonomously at 1.5 seconds');
       const ray = x => world.castRay(new R.Ray({ x, y: 2, z: -5 }, axis), 3.5, true);
       assert(!ray(firstPoint.x), 'autonomous melt left a solid collider at the first point');
