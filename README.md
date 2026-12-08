@@ -1,27 +1,46 @@
-# 🦸 One Baldman
+# کچل‌من
 
-**One bald hero. A coastal city. Room to cause chaos.**
+![کچل‌من با شنل قرمز و چشم‌های لیزری از دل ساختمانی در شهر ساحلی بیرون می‌آید.](src/assets/kachal-man-cover.webp)
 
-![One Baldman hovering above the coastal city, with a red cape and gameplay HUD](docs/images/gameplay.png)
+«کچل‌من» یک بازی سه‌بعدی جهان‌باز در مرورگر است. در شهر ساحلی قدم بزنید یا روی بام‌ها پرواز کنید. با چشم‌های لیزری ساختمان‌ها را ببرید، با فوت پرقدرت اجسام را به پرواز درآورید و با رها کردن بدن، فیزیک سقوط را امتحان کنید. از تنظیمات می‌توانید حالت شب و صدای بازی را تغییر دهید.
 
-Take to the skies in a 3D superhero sandbox. Explore the streets, soar above the rooftops, and carve through the city with twin eye lasers.
+## اجرای پروژه
 
-- ⚡ **Fly fast** — hover, dive, and boost through the skyline.
-- 🌬️ **Blow things away** — hold `G` to shatter and launch buildings, cars, and trees with a powerful breath.
-- 🔥 **Break things** — cut through buildings and watch the debris fall.
-- 🪂 **Let go** — tumble with ragdoll physics and a flowing red cape.
-- 🌙 **Roam freely** — explore by day or night, on desktop or with touch controls.
+با Node.js 22.12 یا جدیدتر، وابستگی‌ها را نصب و سرور توسعه را اجرا کنید.
 
----
+```sh
+npm ci
+npm run dev
+```
 
-**Take control**
+نشانی نمایش‌داده‌شده در ترمینال را باز کنید و «شروع بازی» را بزنید. موتور سه‌بعدی در همین مرحله بارگیری می‌شود. بازی به مرورگری با پشتیبانی از WebGL 2 نیاز دارد.
 
-- `WASD` Move · `Space` Ascend · `C` Descend · `Shift` Boost
-- `F` Eye lasers · `G` Super-breath · `X` Ragdoll / Recover · `Mouse` Look · `Esc` Menu
+برای بررسی TypeScript، ساخت نسخهٔ انتشار و پیش‌نمایش آن از این دستورها استفاده کنید.
 
-**Under the hood**
+```sh
+npm run typecheck
+npm run build
+npx vite preview
+```
 
-Built with TypeScript and React, with Three.js powering the 3D world.<br>
-Rapier handles physics, ragdolls, debris, and the hero’s cape.<br>
-Destructible geometry is processed in a Web Worker to keep gameplay responsive.<br>
-Vite bundles the game as an installable PWA with offline support.
+نسخهٔ انتشار در `dist/` قرار می‌گیرد. در مرورگرهای سازگار می‌توانید بازی را از بخش تنظیمات نصب کنید. پس از اینکه نسخهٔ انتشار دارایی‌های بازی را در اولین اجرای آنلاین ذخیره کرد، بازی آفلاین هم در دسترس است.
+
+## کنترل‌ها
+
+- **WASD یا کلیدهای جهت‌دار** برای حرکت و پرواز در جهت دوربین
+- **Space / C** برای صعود و فرود. با رها کردن Space در هوا شناور می‌مانید.
+- **Shift** برای دویدن و شتاب گرفتن در پرواز
+- **F / G** برای لیزر چشم و فوت پرقدرت. لیزر ۲ ثانیه شارژ دارد و بعد از تخلیه در ۳ ثانیه دوباره آماده می‌شود.
+- **X** برای رها کردن بدن و بازگشت کنترل
+- **کلیک روی صحنه** برای کنترل دوربین با موس و **Esc** برای منوی توقف
+
+روی دستگاه لمسی، برای چرخاندن دوربین روی صحنه بکشید و از دکمه‌های روی تصویر برای حرکت و اجرای قدرت‌ها استفاده کنید. با لمس نقشهٔ کوچک هم می‌توانید کل شهر را ببینید.
+
+## ساختار پروژه
+
+- `src/ui/` رابط React، صفحهٔ شروع، منوی توقف و کنترل‌های روی تصویر
+- `src/game/` صحنهٔ Three.js، فیزیک Rapier، پرواز، شنل، جلوه‌ها و تخریب شهر
+- `src/pwa/` نصب بازی و ثبت سرویس‌ورکر. Vite سرویس‌ورکر نسخهٔ انتشار را می‌سازد.
+- `tests/` آزمون‌های هندسه و فیزیک و سناریوهای مرورگر. برای اجرای سناریوهای مرورگر، Playwright CLI را روی نشانی سرور Vite باز کنید و دستور ابتدای فایل آزمون را اجرا کنید.
+
+Rapier از WebAssembly استفاده می‌کند و پردازش هندسهٔ تخریب در Web Worker انجام می‌شود.
