@@ -47,7 +47,7 @@ scope.onmessage = ({ data }) => {
             geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(part.positions, 3))
             templates.set(part.positions, geometry)
           }
-          return laserSolid(geometry, new THREE.Matrix4().fromArray(part.matrix), new THREE.Color().fromArray(part.color))
+          return laserSolid(geometry, new THREE.Matrix4().fromArray(part.matrix), new THREE.Color().fromArray(part.color), part.structural)
         })
         templates.forEach(geometry => geometry.dispose())
       }

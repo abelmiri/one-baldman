@@ -3,9 +3,16 @@ import * as THREE from 'three'
 const CAPACITY = 320
 const SEGMENTS = 8
 
+// A slow weather cycle and shorter gusts share the simulation clock with cloth.
+export function windAt(base: number, time: number) {
+  return Math.max(0, base) * (1 + .53 * Math.sin(time * .92) + .28 * Math.sin(time * 2.34))
+}
+
 /** World-space wind ribbons: fixed buffers, one draw, all animation on the GPU. */
 export class WindEffect {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>
+
+  private previousTime = 0
 
   constructor(scene: THREE.Scene) {
     const geometry = new THREE.InstancedBufferGeometry()
@@ -29,16 +36,15 @@ export class WindEffect {
     geometry.setAttribute('windSeed', new THREE.InstancedBufferAttribute(seeds, 4))
     const material = new THREE.ShaderMaterial({
       uniforms: {
-        time: { value: 0 }, focus: { value: new THREE.Vector3() },
+        travel: { value: new THREE.Vector3() }, time: { value: 0 }, focus: { value: new THREE.Vector3() },
         wind: { value: new THREE.Vector3() }, strength: { value: 0 },
       },
       vertexShader: `attribute vec4 windSeed;
-        uniform float time; uniform vec3 focus; uniform vec3 wind; uniform float strength;
+        uniform vec3 travel; uniform float time; uniform vec3 focus; uniform vec3 wind; uniform float strength;
         varying float vAlpha; varying vec2 vUv;
         void main() {
           vec3 extent = vec3(18., 8., 18.);
-          float travel = time * .8 + (1. - cos(time * 2.4)) * (.2 / 2.4);
-          vec3 center = mod(windSeed.xyz * extent + wind * travel - focus + extent, extent * 2.) - extent;
+          vec3 center = mod(windSeed.xyz * extent + travel - focus + extent, extent * 2.) - extent;
           vec3 normalizedDistance = abs(center) / extent;
           float edge = 1. - smoothstep(.65, 1., max(max(normalizedDistance.x, normalizedDistance.z), normalizedDistance.y));
           center += focus;
@@ -73,12 +79,17 @@ export class WindEffect {
   update(time: number, focus: THREE.Vector3, wind: number, direction: number, visible = true) {
     const speed = Math.max(0, wind)
     this.mesh.visible = visible && speed > 0
+    const delta = time - this.previousTime
+    this.previousTime = time
     if (!this.mesh.visible) return
     const uniforms = this.mesh.material.uniforms
     const strength = Math.min(1, Math.sqrt(speed / 30))
     const angle = THREE.MathUtils.degToRad(direction)
     // Same world axes and gust timing as the forces applied to the cape.
     uniforms.wind.value.set(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(3 * (1 + speed * .55))
+    // Integrate velocity so a lull never sends the ribbons backwards.
+    if (delta < 0) uniforms.travel.value.setScalar(0)
+    else uniforms.travel.value.addScaledVector(uniforms.wind.value, delta)
     uniforms.time.value = time
     uniforms.focus.value.copy(focus)
     uniforms.strength.value = strength

@@ -164,8 +164,9 @@ export function connectedGroups(solids: LaserSolid[], connections: SolidConnecti
   for (const cell of added) connections.set(cell, new Set())
   for (const cell of added) {
     tested.add(cell)
+    if (!cell.structural) continue
     for (const other of solids) {
-      if (tested.has(other) || !solidsTouch(cell, other)) continue
+      if (!other.structural || tested.has(other) || !solidsTouch(cell, other)) continue
       connections.get(cell)!.add(other)
       connections.get(other)!.add(cell)
     }

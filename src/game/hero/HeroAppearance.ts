@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
+import { SuitWear } from './FabricWear'
 import { acquireHeroTextures } from './HeroTextures'
 
 type HeroPart = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> }
@@ -11,28 +11,28 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   const { textures, dispose } = acquireHeroTextures(invalidate)
   const material = (color: string, roughness = .6, metalness = .02) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness })
-  const blue = new THREE.MeshPhysicalMaterial({ color: '#2861bc', roughness: .91, metalness: 0,
-    map: textures.suitColor, normalMap: textures.suitNormal, normalScale: new THREE.Vector2(.32, .32),
-    roughnessMap: textures.suitRoughness, sheen: .32, sheenColor: '#7798cb', sheenRoughness: .85 })
+  const blue = new THREE.MeshPhysicalMaterial({ color: '#355e9d', roughness: .91, metalness: 0,
+    map: textures.suitColor, normalMap: textures.suitNormal, normalScale: new THREE.Vector2(.69, .69),
+    roughnessMap: textures.suitRoughness, sheen: .55, sheenColor: '#7798cb', sheenRoughness: .85 })
   const seam = material('#183d91', .8)
-  const red = new THREE.MeshPhysicalMaterial({ color: '#bd2d3e', roughness: .65,
+  const red = new THREE.MeshPhysicalMaterial({ color: '#9e382e', roughness: .65,
     map: textures.suitColor, normalMap: textures.suitNormal, normalScale: new THREE.Vector2(.18, .18),
     roughnessMap: textures.suitRoughness, clearcoat: .13, clearcoatRoughness: .6 })
-  const redDark = material('#871728', .65)
+  const redDark = material('#682621', .65)
   const capeRed = new THREE.MeshPhysicalMaterial({ color: '#d52e3e', roughness: .88,
     sheen: 1, sheenColor: '#df5550', sheenRoughness: .78, side: THREE.DoubleSide })
   const gold = material('#f5bd43', .3, .65)
   const goldLight = material('#ffe19a', .28, .5)
-  const skin = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: .88,
-    map: textures.skinColor, bumpMap: textures.skinDetail, bumpScale: .0018,
+  const skin = new THREE.MeshPhysicalMaterial({ color: '#fff2df', roughness: .84,
+    map: textures.skinColor, bumpMap: textures.skinDetail, bumpScale: .00085,
     roughnessMap: textures.skinDetail, clearcoat: .06, clearcoatRoughness: .7 })
   const skinShadow = skin.clone()
   skinShadow.color.set('#c99281')
-  const eyebrow = material('#241e22', .64)
+  const eyebrow = material('#42251d', .64)
   const white = new THREE.MeshPhysicalMaterial({ color: '#e6dfd4', roughness: .24, clearcoat: 1, clearcoatRoughness: .12 })
-  const iris = material('#347caa', .32)
+  const iris = material('#326079', .32)
   const pupil = material('#111b28', .3)
-  const lip = material('#a45b4e', .8)
+  const lip = material('#794234', .8)
   const sphere = new THREE.SphereGeometry(1, 24, 18)
   const add = (id: string, geometry: THREE.BufferGeometry, mat: THREE.Material,
     x = 0, y = 0, z = 0, name = '') => {
@@ -76,107 +76,144 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   // Smooth, tapered superhero anatomy rather than rectangular armor plates.
   const torso = (id: string, profile: number[][], depth: number) => {
     const curve = new THREE.SplineCurve(profile.map(([r, y]) => new THREE.Vector2(r, y)))
-    const geometry = new THREE.LatheGeometry(curve.getPoints(48).map(p => new THREE.Vector2(Math.max(0, p.x), p.y)), 40)
+    const geometry = new THREE.LatheGeometry(curve.getPoints(48).map(p => new THREE.Vector2(Math.max(0, p.x), p.y)), 48, Math.PI)
     geometry.scale(1, 1, depth)
     const positions = geometry.getAttribute('position')
     for (let i = 0; i < positions.count; i++) {
       const x = positions.getX(i), y = positions.getY(i), z = positions.getZ(i)
       if (z <= 0) continue
-      const bulge = id === 'chest' ? .018 * Math.exp(-(((Math.abs(x) - .14) / .13) ** 2) - ((y - .04) / .12) ** 2)
-        : id === 'abdomen' ? .006 * Math.exp(-(((Math.abs(x) - .065) / .055) ** 2)) * (1 + Math.cos(y * 58)) : 0
-      positions.setZ(i, z + bulge * Math.min(1, z / .06))
+      const bulge = id === 'chest' ? .031 * Math.exp(-(((Math.abs(x) - .14) / .13) ** 2) - ((y - .04) / .12) ** 2)
+        : id === 'abdomen' ? .011 * Math.exp(-(((Math.abs(x) - .065) / .055) ** 2)) * (1 + Math.cos(y * 58)) : 0
+      const pleat = id === 'pelvis' ? .008 * Math.cos(119 * (y - Math.abs(x) * .52)) * Math.min(1, Math.abs(x) * 7) : 0
+      positions.setZ(i, z + (bulge + pleat) * Math.min(1, z / .06))
     }
     geometry.computeVertexNormals()
     replace(id, geometry, blue)
   }
-  torso('chest', [[0, -.23], [.21, -.225], [.25, -.16], [.32, -.01], [.34, .10], [.29, .18], [.15, .225], [0, .225]], .58)
-  torso('abdomen', [[0, -.18], [.21, -.18], [.22, -.1], [.22, .06], [.24, .17], [0, .17]], .66)
-  torso('pelvis', [[0, -.20], [.13, -.20], [.23, -.11], [.265, .04], [.24, .17], [0, .17]], .64)
-  const head = new RoundedBoxGeometry(.34, .405, .32, 14, .13)
+  torso('chest', [[0, -.23], [.229, -.215], [.266, -.148], [.34, -.01], [.355, .10], [.313, .18], [.156, .235], [0, .246]], .565)
+  torso('abdomen', [[0, -.18], [.222, -.162], [.217, -.1], [.222, .04], [.24, .132], [.217,.18], [0, .185]], .65)
+  torso('pelvis', [[0, -.20], [.125, -.167], [.24, -.10], [.263, .028], [.241, .135], [0, .17]], .64)
+  // A continuous crown and rounded jaw, with a flatter plane for the face.
+  const contour = new THREE.SplineCurve([[0,-.205], [.064,-.194], [.124,-.151],
+    [.15,-.102], [.168,-.017], [.167,.083], [.14,.15], [.086,.193], [.037,.207], [0,.21]]
+    .map(([r, y]) => new THREE.Vector2(r, y)))
+  const head = new THREE.LatheGeometry(contour.getPoints(80), 96, Math.PI)
   const face = head.getAttribute('position')
   const gaussian = (x: number, y: number, cx: number, cy: number, rx: number, ry: number) =>
     Math.exp(-(((x - cx) / rx) ** 2) - ((y - cy) / ry) ** 2)
   for (let i = 0; i < face.count; i++) {
     const x = face.getX(i), y = face.getY(i), z = face.getZ(i)
     // Taper the jaw, recess the sockets and shape cheekbones/brow/chin.
-    const jaw = 1 - .12 * (1 - THREE.MathUtils.smoothstep(y, -.19, -.055))
-    const front = THREE.MathUtils.smoothstep(z, .065, .14)
-    let depth = .009 * gaussian(x, y, 0, -.145, .07, .04)
+    const front = THREE.MathUtils.smoothstep(z, .015, .125)
+    const plane = .16 - .95 * x * x - .012 * Math.max(0, -y * 6)
+    const flat = 1 - THREE.MathUtils.smoothstep(Math.abs(y + .026), .128, .18)
+    let depth = .021 * gaussian(x, y, 0, -.006, .018, .046)
+      + .026 * gaussian(x, y, 0, -.026, .021, .016)
+      + .014 * gaussian(x, y, 0, -.145, .062, .041)
+      + .007 * gaussian(x, y, 0, -.078, .058, .026)
     for (const sign of [-1, 1]) {
       depth -= .012 * gaussian(x, y, sign * .073, .025, .038, .023)
       depth += .010 * gaussian(x, y, sign * .095, -.025, .048, .032)
-      depth += .007 * gaussian(x, y, sign * .070, .060, .049, .019)
+      depth += .012 * gaussian(x, y, sign * .063, .040 + .17 * Math.abs(x), .051, .022)
+      depth -= .005 * gaussian(x, y, sign * .011, .065, .004, .022)
     }
-    face.setXYZ(i, x * jaw, y, z + front * depth)
+    face.setZ(i, THREE.MathUtils.lerp(z * 1.05, plane, front * flat) + front * depth)
   }
-  // RoundedBox is non-indexed. Weld a position-only copy for smooth sculpted
-  // normals, then copy them back without disturbing the original UV seams.
-  const weldedHead = mergeVertices(head.clone().deleteAttribute('normal').deleteAttribute('uv'))
-  weldedHead.computeVertexNormals()
-  const headNormals = head.getAttribute('normal')
-  const smoothNormals = weldedHead.getAttribute('normal')
-  const headIndices = weldedHead.getIndex()!
-  for (let i = 0; i < face.count; i++) {
-    const index = headIndices.getX(i)
-    headNormals.setXYZ(i, smoothNormals.getX(index), smoothNormals.getY(index), smoothNormals.getZ(index))
-  }
-  weldedHead.dispose()
+  head.computeVertexNormals()
   replace('head', head, skin)
-  replace('neck', new THREE.CapsuleGeometry(.083, .11, 6, 20), skin)
-  const muscle = (id: string, length: number, radius: number, slope: number, mat: THREE.MeshStandardMaterial) => {
-    const profile = Array.from({ length: 33 }, (_, i) => {
-      const t = i / 32
-      return new THREE.Vector2(radius * Math.sin(Math.PI * t) ** .40 * (1 + .08 * Math.sin(t * Math.PI * 2)),
-        (t - .5) * (length + .12))
-    })
-    const geometry = new THREE.LatheGeometry(profile, 28)
-    geometry.scale(1, 1, .90)
-    geometry.rotateZ(slope)
-    replace(id, geometry, mat)
+  const turned = (profile: number[][], depth = 1, angle = 0) => {
+    const curve = new THREE.SplineCurve(profile.map(([r,y]) => new THREE.Vector2(r, y)))
+    const geometry = new THREE.LatheGeometry(curve.getPoints(48), 32, Math.PI)
+    geometry.scale(1, 1, depth)
+    geometry.rotateZ(angle)
+    return geometry
   }
+  replace('neck', turned([[0,-.116],[.149,-.098],[.111,-.054],[.096,.013],[.111,.101],[0,.12]], .92), skin)
+  const sole = material('#4f3027', .84)
+  const welt = material('#af6944', .64)
+  const nail = material('#d59675', .58)
+  const cuffs: THREE.Object3D[] = []
+  const damagedTrim: THREE.Object3D[] = []
   for (const sign of [-1, 1]) {
     const side = sign < 0 ? 'right' : 'left'
     line('abdomen', gold, [[sign * .207, .15, .06], [sign * .175, .08, .10],
       [sign * .172, -.03, .10], [sign * .19, -.16, .09]], .009, 'gold-suit-piping')
     ellipsoid('head', skin, sign * .172, -.012, -.008, .027, .058, .031, 'ear')
     ellipsoid('head', skinShadow, sign * .189, -.012, .010, .008, .034, .018, 'inner-ear')
-    const eye = ellipsoid('head', white, sign * .073, .025, .147, .030, .012, .012, `${side}-eye`)
-    eye.rotation.z = -sign * .06
-    ellipsoid('head', iris, sign * .072, .025, .159, .009, .010, .003, 'iris')
-    ellipsoid('head', pupil, sign * .072, .025, .162, .004, .006, .002, 'pupil')
-    ellipsoid('head', white, sign * .072 - .003, .029, .164, .0017, .002, .001, 'eye-catchlight')
-    line('head', skinShadow, [[sign * .038, .033, .156], [sign * .073, .044, .157],
-      [sign * .103, .028, .150]], .0035, 'upper-eyelid')
-    line('head', skin, [[sign * .043, .022, .153], [sign * .073, .014, .156],
-      [sign * .102, .023, .149]], .003, 'lower-eyelid')
-    line('head', eyebrow, [[sign * .025, .064, .153], [sign * .065, .072, .153],
-      [sign * .112, .056, .143]], .006, 'eyebrow')
-
-    // Anatomical masses overlap the joint sockets while keeping the elbow,
-    // wrist, knee and ankle pivots free to bend through their physical limits.
-    muscle(`${side}UpperArm`, .47, .126, sign * .55, blue)
-    muscle(`${side}Forearm`, .386, .095, sign * .37, blue)
-    muscle(`${side}Thigh`, .456, .141, sign * .077, blue)
-    muscle(`${side}Shin`, .451, .101, sign * .044, red)
-    ellipsoid(`${side}UpperArm`, blue, sign * .117, -.19, 0, .086, .086, .086, 'elbow')
-    ellipsoid(`${side}Thigh`, blue, sign * .0175, -.2275, 0, .096, .098, .093, 'knee')
-    line(`${side}Forearm`, gold, [[-sign * .065, .05, .076], [0, .015, .091],
-      [sign * .077, .048, .060]], .011, 'gold-cuff-chevron')
-    ellipsoid(`${side}Hand`, skin, -sign * .057, -.015, .026, .031, .060, .040, 'thumb')
-    for (let finger = 0; finger < 4; finger++) {
-      const x = -.051 + finger * .034
-      ellipsoid(`${side}Hand`, skin, x, -.061, .045, .019, .039, .029, 'finger-knuckle')
-      ellipsoid(`${side}Hand`, skin, x, -.086, .018, .018, .025, .034, 'curled-finger')
+    line('head', skin, [[sign*.174,-.038,.017],[sign*.189,-.011,.023],
+      [sign*.19,.019,.016],[sign*.175,.025,.014]], .005, 'ear-helix')
+    const eye = ellipsoid('head', white, sign*.071,.023,.146, .034,.012,.014, side+'-eye')
+    eye.rotation.z = sign * .13
+    ellipsoid('head', iris, sign*.070,.023,.160,.01,.009,.003,'iris')
+    ellipsoid('head', pupil, sign*.070,.023,.163,.005,.006,.002,'pupil')
+    ellipsoid('head', white, sign*.070-.003,.026,.165,.002,.002,.001,'eye-catchlight')
+    line('head', skinShadow, [[sign*.038,.021,.154],[sign*.070,.032,.159],
+      [sign*.101,.029,.15]], .003, 'upper-eyelid')
+    line('head', skin, [[sign*.04,.018,.154],[sign*.068,.012,.156],
+      [sign*.1,.024,.15]], .003, 'lower-eyelid')
+    const brow = new THREE.Shape([[.014,.042],[.045,.04],[.103,.054],[.123,.052],
+      [.105,.065],[.081,.065],[.044,.053]].map(([x,y])=>new THREE.Vector2(x*sign,y)))
+    const browGeometry = new THREE.ExtrudeGeometry(brow, {depth:.004, bevelEnabled:false})
+    const browPos = browGeometry.getAttribute('position')
+    for (let i=0; i<browPos.count; i++) {
+      const x = browPos.getX(i)
+      browPos.setZ(i, browPos.getZ(i) + .174 - 1.19 * x*x)
     }
-    line(`${side}Thigh`, seam, [[sign * .09, .17, .075], [sign * .108, -.01, .075],
-      [sign * .065, -.17, .078]], .004, 'leg-seam')
-    // Tall red boots with a peaked gold edge, shaped calf and separate sole.
-    line(`${side}Shin`, gold, [[-.074, .15, .048], [-.045, .178, .060], [0, .211, .065],
-      [.045, .178, .060], [.074, .15, .048]], .009, 'boot-gold-edge')
-    line(`${side}Shin`, redDark, [[0, .20, .071], [0, .10, .095], [0, -.16, .073]], .003, 'boot-seam')
-    replace(`${side}Foot`, new RoundedBoxGeometry(.21, .16, .40, 5, .065), red)
-    add(`${side}Foot`, new RoundedBoxGeometry(.214, .026, .405, 3, .012), redDark, 0, -.078, 0, 'boot-sole')
-    ellipsoid('chest', capeRed, sign * .287, .173, -.026, .14, .052, .19, 'cape-shoulder-fold')
+    browGeometry.computeVertexNormals()
+    add('head', browGeometry, eyebrow, 0,0,0,'eyebrow')
+
+    // The local Y axis runs from the distal joint back toward the torso.
+    const upper = side+'UpperArm', forearm = side+'Forearm', thigh = side+'Thigh'
+    const hand = side+'Hand', shin = side+'Shin', foot = side+'Foot'
+    replace(upper, turned([[0,-.31],[.091,-.26],[.092,-.215],[.11,-.16],
+      [.133,-.035],[.125,.094],[.10,.213],[0,.293]], .92, sign*.55), blue)
+    replace(forearm, turned([[0,-.254],[.067,-.207],[.065,-.183],[.068,-.16],
+      [.094,-.032],[.107,.046],[.098,.14],[.086,.164],[.091,.179],[.087,.208],[0,.251]], .94, sign*.37), blue)
+    replace(thigh, turned([[0,-.302],[.098,-.256],[.11,-.22],[.105,-.196],
+      [.112,-.181],[.11,-.16],[.146,-.015],[.153,.125],[.13,.221],[0,.302]], .98, sign*.077), blue)
+    replace(shin, turned([[0,-.32],[.079,-.279],[.076,-.218],[.084,-.201],
+      [.078,-.186],[.083,-.16],[.086,-.072],[.115,.043],[.122,.121],[.117,.151],[0,.162]], .93, sign*.044), red)
+    ellipsoid(upper, blue, sign*.117,-.19,0,.091,.092,.09,'elbow')
+    ellipsoid(thigh, blue, sign*.0175,-.2275,.008,.102,.127,.104,'knee')
+    cuffs.push(line(forearm, gold, [[-sign*.076,.05,.077],[0,.015,.099],
+      [sign*.085,.039,.056],[sign*.094,.049,-.016]], .008, 'gold-cuff-chevron'))
+    const cuff = add(forearm, new THREE.TorusGeometry(.065,.007,6,24), seam, sign*.072,-.186,0,'wrist-hem')
+    cuff.rotation.set(Math.PI/2, sign*.37, 0)
+
+    // The curled fingertips wrap under the palm, with the thumb across the index.
+    replace(hand, turned([[0,-.082],[.067,-.055],[.077,.006],[.059,.066],[.057,.128],[0,.146]], .79, sign*.25), skin)
+    for (let finger = 0; finger < 4; finger++) {
+      const x = sign * (finger - 1.5) * .036, y = -.038 + Math.max(0, finger-1)*.008
+      ellipsoid(hand, skin, x,y,.039,.021,.046,.026,'finger-knuckle')
+      ellipsoid(hand, skin, x,y-.035,.013,.020,.023,.042,'curled-finger')
+      ellipsoid(hand, skin, x,y-.018,-.022,.018,.03,.021,'fingertip')
+    }
+    ellipsoid(hand, skin, -sign*.061,.003,.024,.031,.048,.036,'thumb').rotation.z = -sign*.34
+    ellipsoid(hand, skin, -sign*.047,-.034,.057,.024,.038,.023,'thumb-tip').rotation.z = sign*.7
+    ellipsoid(hand, nail, -sign*.039,-.042,.078,.013,.016,.003,'thumbnail').rotation.z = sign*.7
+    line(thigh, seam, [[sign*.097,.17,.092],[sign*.119,-.01,.087],[sign*.076,-.17,.082]], .003,'leg-seam')
+
+    // Rolled boot opening, split leather shaft, raised instep and stacked heel.
+    const top = add(shin, new THREE.TorusGeometry(.114,.007,8,36), redDark,0,.14,0,'boot-piping')
+    top.rotation.x = Math.PI/2
+    line(shin, gold, [[sign*.085,.115,.076],[sign*.09,.158,.067],
+      [sign*.115,.134,.03],[sign*.12,.111,.008]], .006,'boot-gold-edge')
+    line(shin, redDark, [[0,.14,.109],[0,.046,.108],[0,-.09,.078],[0,-.21,.077]], .003,'boot-seam')
+    const shoe = new RoundedBoxGeometry(.205,.143,.393,6,.067)
+    const points = shoe.getAttribute('position')
+    for (let i = 0; i < points.count; i++) {
+      const x = points.getX(i), y = points.getY(i), z = points.getZ(i)
+      const rise = THREE.MathUtils.smoothstep(y,-.045,.07) * Math.exp(-(((z+.1)/.124)**2))
+      points.setXYZ(i, x*(.92+.08*Math.sin(z*12)), y+.113*rise-.006, z)
+    }
+    shoe.computeVertexNormals()
+    replace(foot, shoe, red)
+    add(foot, new RoundedBoxGeometry(.21,.026,.399,4,.013), sole,0,-.078,0,'boot-sole')
+    add(foot, new RoundedBoxGeometry(.212,.01,.399,3,.005), welt,0,-.064,0,'boot-welt')
+    add(foot, new RoundedBoxGeometry(.188,.047,.132,3,.017), sole,0,-.066,-.128,'heel')
+    line(foot, redDark, [[-.098,-.042,.078],[-.086,.04,.078],[0,.08,.078],
+      [.086,.04,.078],[.098,-.042,.078]],.004,'toe-cap')
+    ellipsoid('chest', capeRed, sign * .287, .173, -.039, .107, .042, .16, 'cape-shoulder-fold')
     for (let fold = 0; fold < 3; fold++) {
       // Gather the fabric into the clasp, then fan it over each shoulder.
       line('chest', capeRed, [[sign * .258, .180 - fold * .009, .129],
@@ -186,11 +223,13 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       .014 - fold * .002, 'cape-gathered-fold')
     }
     const clasp = add('chest', new THREE.CylinderGeometry(.057, .057, .021, 32), gold,
-      sign * .255, .179, .138, 'cape-clasp')
+      sign * .255, .179, .169, 'cape-clasp')
     clasp.rotation.x = Math.PI / 2
-    ellipsoid('chest', goldLight, sign * .255, .179, .153, .042, .042, .009, 'clasp-inset')
+    ellipsoid('chest', gold, sign * .255, .179, .181, .042, .042, .021, 'clasp-inset')
     add('chest', new THREE.TorusGeometry(.048, .0035, 8, 32), goldLight,
-      sign * .255, .179, .152, 'clasp-raised-rim')
+      sign * .255, .179, .182, 'clasp-raised-rim')
+    ellipsoid('chest', gold, sign*.273,.213,-.242,.049,.043,.022,'back-clasp')
+    add('chest', new THREE.TorusGeometry(.045,.004,8,32), goldLight, sign*.273,.213,-.248,'back-clasp-rim')
   }
   line('chest', capeRed, [[-.255, .180, .145], [-.16, .175, .174], [0, .166, .192],
     [.16, .175, .174], [.255, .180, .145]], .018, 'cape-draped-neckline')
@@ -217,27 +256,65 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   add('chest', collar, capeRed, 0, 0, 0, 'cape-back-collar')
   line('chest', capeRed, [[-.30, .225, -.195], [-.16, .239, -.213], [0, .245, -.22],
     [.16, .239, -.213], [.30, .225, -.195]], .008, 'cape-collar-rolled-edge')
-  // Raised wing/star insignia from the supplied Skyward concept sheet.
-  panel('chest', gold, [[-.258, .063], [-.222, .083], [-.073, .056], [-.028, .041],
-    [0, .154], [.032, .048], [.076, .033], [.231, .056], [.264, .033],
-    [.103, .008], [.045, -.016], [0, -.150], [-.053, -.026], [-.117, .002],
-    [-.195, .012], [-.222, .036], [-.093, .024], [-.026, -.001], [0, -.077],
-    [.025, -.004], [.075, .026], [-.03, .024], [-.089, .044]], .216, 'skyward-emblem')
-  panel('chest', goldLight, [[0, .133], [.018, .033], [.064, .022], [.023, .008],
-    [0, -.064], [-.017, .017], [-.047, .032], [-.014, .032]], .225, 'emblem-highlight')
-  add('pelvis', new RoundedBoxGeometry(.548, .077, .343, 3, .018), gold, 0, .111, 0, 'belt-gold-trim')
-  add('pelvis', new RoundedBoxGeometry(.559, .053, .351, 3, .014), red, 0, .111, .001, 'red-belt')
+  // Winged star, split into stepped relief faces.
+  const goldShade = material('#bc7325', .39, .48)
+  const wings: THREE.Mesh[] = []
+  for (const sign of [-1, 1]) {
+    const wing = (outline: number[][], z: number) => panel('chest', gold,
+      outline.map(([x,y]) => [sign*x, y]), z, 'emblem-wing')
+    wings.push(wing([[.037,.049],[.19,.084],[.247,.086],[.26,.077],[.055,.03]], .223))
+    wings.push(wing([[.025,.008],[.096,.036],[.244,.049],[.206,.022],[.084,.005],[.015,-.029]], .225))
+  }
+  panel('chest', gold, [[0,.143],[.034,.049],[.091,.028],[.044,.004],[0,-.116],
+    [-.044,.004],[-.091,.028],[-.034,.049]], .23, 'skyward-emblem')
+  panel('chest', goldLight, [[0,.133],[0,.028],[-.075,.028],[-.029,.045]], .239, 'emblem-highlight')
+  panel('chest', goldShade, [[0,.028],[.074,.028],[.035,.006],[0,-.096]], .239, 'emblem-bevel')
+  const beltBand = (radius: number, height: number, mat: THREE.Material, name: string) => {
+    const band = new THREE.CylinderGeometry(radius, radius+.006, height, 48)
+    band.scale(1,1,.696)
+    add('pelvis', band, mat, 0, .111, 0, name)
+  }
+  beltBand(.263, .078, gold, 'belt-gold-trim')
+  beltBand(.267, .058, red, 'red-belt')
   panel('pelvis', gold, [[-.066, .163], [.066, .163], [.047, .053], [-.047, .053]], .191, 'belt-buckle')
   panel('pelvis', red, [[-.040, .143], [.040, .143], [.029, .076], [-.029, .076]], .201, 'buckle-inset')
-  ellipsoid('head', skin, 0, .004, .157, .015, .046, .022, 'nose-bridge')
-  ellipsoid('head', skin, 0, -.025, .178, .023, .017, .024, 'nose')
+  ellipsoid('head', skin, 0, -.009,.17,.011,.023,.007,'nose-bridge')
   for (const sign of [-1, 1]) {
-    ellipsoid('head', skin, sign * .020, -.032, .169, .012, .011, .014, 'nose-wing')
-    ellipsoid('head', skinShadow, sign * .014, -.039, .178, .006, .003, .005, 'nostril')
+    ellipsoid('head', skin, sign*.016,-.031,.172,.011,.008,.01,'nose-wing')
+    ellipsoid('head', skinShadow, sign*.014,-.036,.181,.005,.002,.003,'nostril')
   }
-  line('head', lip, [[-.044, -.092, .151], [-.016, -.091, .161], [0, -.094, .164],
-    [.016, -.091, .161], [.044, -.092, .151]], .0025, 'lip-line')
-  const lowerLip = skin.clone(); lowerLip.color.set('#dba39b')
-  ellipsoid('head', lowerLip, 0, -.101, .155, .033, .006, .009, 'lower-lip')
-  return dispose
+  line('head', lip, [[-.049,-.09,.155],[-.016,-.086,.161],[0,-.087,.163],
+    [.016,-.086,.161],[.049,-.09,.155]],.0022,'lip-line')
+  const lowerLip = skin.clone()
+  lowerLip.color.set('#e5b3a5')
+  ellipsoid('head',lowerLip,0,-.095,.157,.034,.006,.006,'lower-lip')
+  for (const part of parts.values()) {
+    for (const item of part.mesh.children) {
+      if (item.name === 'gold-suit-piping' || item.name === 'leg-seam') damagedTrim.push(item)
+    }
+  }
+  const wear = new SuitWear(blue)
+  for (const [id, part] of parts) {
+    if (part.mesh.material !== blue) continue
+    wear.bind(id, part.mesh.geometry)
+    for (const child of part.mesh.children) {
+      if (!(child instanceof THREE.Mesh) || child.material !== blue) continue
+      // Joint caps originally share their sphere with the face.
+      child.geometry = child.geometry.clone()
+      wear.bind(id + child.name, child.geometry)
+    }
+  }
+  wear.setWear(0)
+  return {
+    setWear(stage: number) {
+      wear.setWear(stage)
+      wings[0].visible = stage < 5
+      wings[1].visible = stage < 5
+      cuffs[0].visible = stage < 4
+      cuffs[1].visible = stage < 5
+      for (const trim of damagedTrim) trim.visible = stage < 4
+      red.color.set(stage < 4 ? '#9e382e' : '#754438')
+    },
+    dispose() { wear.dispose(); dispose() },
+  }
 }

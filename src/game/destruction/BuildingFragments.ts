@@ -8,7 +8,7 @@ const FRACTURE_GAP = .025
 
 type Fragment = { cells: LaserSolid[]; axis: 'x' | 'y' | 'z'; midpoint: number; priority: number }
 
-function describe(cells: LaserSolid[], impacts: readonly THREE.Vector3[]): Fragment {
+function describe(cells: LaserSolid[], impacts: readonly THREE.Vector3[], nearSize: number): Fragment {
   const box = new THREE.Box3()
   for (const cell of cells) box.union(cell.bounds)
   const { x, y, z } = box.getSize(new THREE.Vector3())
@@ -19,7 +19,7 @@ function describe(cells: LaserSolid[], impacts: readonly THREE.Vector3[]): Fragm
     distance = Infinity
     for (const point of impacts) distance = Math.min(distance, box.distanceToPoint(point))
   }
-  return { cells, axis, midpoint: (box.min[axis] + box.max[axis]) / 2, priority: span / (NEAR_SIZE + distance * DISTANCE_SCALE) }
+  return { cells, axis, midpoint: (box.min[axis] + box.max[axis]) / 2, priority: span / (nearSize + distance * DISTANCE_SCALE) }
 }
 
 function split({ cells, axis, midpoint }: Fragment) {
@@ -43,9 +43,9 @@ function split({ cells, axis, midpoint }: Fragment) {
 }
 
 /** Spend the fragment budget where the material is close to an impact. */
-export function splitBuildingDebris(groups: LaserSolid[][], impacts: readonly THREE.Vector3[], limit: number) {
+export function splitBuildingDebris(groups: LaserSolid[][], impacts: readonly THREE.Vector3[], limit: number, nearSize = NEAR_SIZE) {
   if (groups.length === 0) return groups
-  const fragments = (groups.length > limit ? [groups.flat()] : groups).map(cells => describe(cells, impacts))
+  const fragments = (groups.length > limit ? [groups.flat()] : groups).map(cells => describe(cells, impacts, nearSize))
   while (fragments.length < limit) {
     let next = -1, priority = 1
     for (const [index, fragment] of fragments.entries()) {
@@ -55,7 +55,7 @@ export function splitBuildingDebris(groups: LaserSolid[][], impacts: readonly TH
     }
     if (next < 0) break
     const parts = split(fragments[next])
-    if (parts) fragments.splice(next, 1, ...parts.map(cells => describe(cells, impacts)))
+    if (parts) fragments.splice(next, 1, ...parts.map(cells => describe(cells, impacts, nearSize)))
     else fragments[next].priority = 0
   }
   return fragments.map(fragment => fragment.cells)

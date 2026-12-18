@@ -89,7 +89,7 @@ export class CapeMotion {
       }
     }
     const angle = windDirection * Math.PI / 180
-    const windSpeed = Math.max(0, wind) * .18
+    const windSpeed = Math.max(0, wind) * .29
     // Air entering under the hem makes the cloth stream back as the hero
     // strides forward, exposing the boots without changing the resting cut.
     const groundStride = THREE.MathUtils.smoothstep(forwardGroundSpeed, .25, 2.4)
@@ -120,16 +120,17 @@ export class CapeMotion {
       const phase = time * 2.1 - this.position.x * .65 - this.position.z * .43
       const gust = 1 + .18 * Math.sin(phase) + .08 * Math.sin(phase * 2.37 + this.position.y)
       this.airVelocity.set(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(windSpeed * gust)
-      const flutter = windSpeed * .09 * exposure * Math.sin(phase * 1.73 + column * .41)
+      // Waves arrive later at the free edge. A lateral gust also lifts the hem.
+      const flutter = windSpeed * .21 * exposure * Math.sin(phase * 1.73 + column * .41 - exposure * 4.5)
       this.airVelocity.x -= Math.sin(angle) * flutter
       this.airVelocity.z += Math.cos(angle) * flutter
-      this.airVelocity.y = flutter * .55 + 2.3 * groundStride * exposure ** 2
+      this.airVelocity.y = flutter * .7 + windSpeed * .24 * exposure + 2.3 * groundStride * exposure ** 2
       this.relativeAir.copy(this.velocity).sub(this.airVelocity)
       const normalSpeed = this.relativeAir.dot(this.normal)
       // Implicit quadratic drag cannot overshoot the air velocity at full boost.
       // Normal pressure dominates; light tangential drag lets cloth stream out.
       const normalDrag = (.85 + 3.7 * groundStride * exposure) * Math.abs(normalSpeed) * dt
-      const skinDrag = .025 * this.relativeAir.length() * dt
+      const skinDrag = (.025 + .08 * exposure * Math.min(1, windSpeed / 4)) * this.relativeAir.length() * dt
       this.relativeAir.addScaledVector(this.normal, -normalSpeed * normalDrag / (1 + normalDrag))
         .multiplyScalar(1 / (1 + skinDrag))
       this.velocity.copy(this.airVelocity).add(this.relativeAir)

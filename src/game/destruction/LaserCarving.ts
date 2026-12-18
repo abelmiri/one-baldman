@@ -1,18 +1,17 @@
+import { fractureMaterial, isBox, type Damage } from './Fracture.ts'
 import * as THREE from 'three'
-import { connectedGroups, laserPlanes, solidGeometry, subtractLaser, translatedSolid, type LaserSolid, type SolidConnections } from './LaserGeometry.ts'
+import { connectedGroups, solidGeometry, translatedSolid, type LaserSolid, type SolidConnections } from './LaserGeometry.ts'
 import { breakWeakBuildingConnections } from './BuildingSupport.ts'
 import { buildingFragments, fragmentConnections, MAX_BUILDING_FRAGMENTS, splitBuildingDebris } from './BuildingFragments.ts'
 
-export type CarveShot = {
-  point: THREE.Vector3; direction: THREE.Vector3; radius?: number; depth?: number; surfaceNormal?: THREE.Vector3
-}
+export type CarveShot = Damage
 export type CarveInput = {
   solids: LaserSolid[]; shots: CarveShot[]
-  kind: 'building' | 'tree' | 'car'; moving: boolean; visible: boolean
-  parts?: { positions: Float32Array; matrix: number[]; color: number[] }[]
+  kind: 'building' | 'tree' | 'car' | 'rock' | 'pebble' | 'prop'; moving: boolean; visible: boolean
+  parts?: { positions: Float32Array; structural?: boolean; matrix: number[]; color: number[] }[]
   connections?: SolidConnections
-  fragmentLimit?: number
   shatterAt?: THREE.Vector3
+  fragmentLimit?: number
 }
 export type CarveSnapshot = { job: number; source: number; group: number }
 export type CarveRequest = { id: number; sources: (CarveInput | (Omit<CarveInput, 'solids' | 'connections'> & { snapshot: CarveSnapshot }))[] }
@@ -30,8 +29,10 @@ export type CarveOutput = {
 }
 
 export function collisionCells(solids: LaserSolid[], kind: CarveInput['kind'], moving: boolean) {
-  const largest = solids.reduce((a, b) => a.volume > b.volume ? a : b)
-  const cells = solids.filter(cell => cell.volume >= .003 || cell === largest)
+  const physical = solids.filter(cell => cell.structural)
+  const source = physical.length ? physical : solids
+  const largest = source.reduce((a, b) => a.volume > b.volume ? a : b)
+  const cells = source.filter(cell => cell.volume >= .003 || cell === largest)
   if (kind === 'building' && moving && cells.length > MAX_RUBBLE_COLLIDERS) {
     cells.sort((a, b) => b.volume - a.volume)
     cells.length = MAX_RUBBLE_COLLIDERS
@@ -56,42 +57,49 @@ export function reviveSolid(cell: LaserSolid) {
   return cell
 }
 
-export function shotCutter({ point, direction, radius, depth, surfaceNormal }: CarveShot) {
-  const planes = laserPlanes(point, direction, radius ?? .22)
-  if (depth !== undefined) {
-    const axis = direction.clone().normalize()
-    // Bound the travel distance as well as the surface layer so a glancing
-    // hit cannot sweep an extended trench along the facade.
-    planes.push(new THREE.Plane(axis, -axis.dot(point) - depth))
-    if (surfaceNormal && axis.dot(surfaceNormal) > -.9999) {
-      const inward = surfaceNormal.clone().negate()
-      planes.push(new THREE.Plane(inward, -inward.dot(point) - depth))
+export function groupMaterial(input: CarveInput, impactPoints = input.shots.map(shot => shot.point)) {
+  const result = fractureMaterial(input.solids, input.shots)
+  let solids = result.solids
+  let connections = input.connections ?? new Map<LaserSolid, Set<LaserSolid>>()
+  // Glass and trim follow the nearest wall. They cannot carry the weight
+  // of a severed storey or add hundreds of shapes to the broad phase.
+  const trim = solids.filter(cell => !cell.structural)
+  if (trim.length) solids = solids.filter(cell => cell.structural)
+  if (input.kind === 'building' && !input.moving && !input.shatterAt) solids = breakWeakBuildingConnections(solids, connections)
+  const components = connectedGroups(solids, connections)
+  const limit = input.fragmentLimit ?? MAX_BUILDING_FRAGMENTS
+  const groups = input.shatterAt ? splitBuildingDebris(components, [input.shatterAt], limit)
+    : input.kind === 'building' ? buildingFragments(components, impactPoints, limit, input.moving) : components
+  const supportedCount = groups.length
+  // Detached plugs get their own frame even when they touch the foundation.
+  // Reserve the budget for collapsing floors before spending it on chips.
+  if (result.ejected.length && groups.length < limit) {
+    const pieces = splitBuildingDebris([result.ejected], impactPoints, Math.min(12, limit - groups.length), 1.15)
+    groups.push(...pieces)
+  }
+  if (trim.length) {
+    const center = new THREE.Vector3()
+    const walls = groups.map(group => group.slice())
+    for (const piece of trim) {
+      piece.bounds.getCenter(center)
+      let best = .95, nearest: LaserSolid[] | undefined
+      for (let i = 0; i < walls.length; i++) for (const cell of walls[i]) {
+        const distance = cell.bounds.distanceToPoint(center)
+        if (distance < best) { best = distance; nearest = groups[i] }
+      }
+      nearest?.push(piece)
     }
   }
-  return (cell: LaserSolid) => {
-    // A laser burns only the struck face and coplanar pieces of the same
-    // surface. A nearby wall behind it must keep its own intact collision.
-    if (surfaceNormal && !cell.planes.some(plane =>
-      plane.normal.dot(surfaceNormal) > .9 && Math.abs(plane.distanceToPoint(point)) <= .07)) return [cell]
-    return subtractLaser(cell, planes)
+  if (trim.length || groups !== components || groups.length > supportedCount) {
+    solids = groups.flat()
+    connections = fragmentConnections(groups, connections)
   }
+  return { solids, groups, connections, supportedCount }
 }
 
 export function carve(input: CarveInput): CarveOutput {
   const originals = new Map(input.parts ? [] : input.solids.map((cell, i) => [cell, i]))
-  let solids = input.solids
-  for (const shot of input.shots) solids = solids.flatMap(shotCutter(shot))
-  let connections = input.connections ?? new Map<LaserSolid, Set<LaserSolid>>()
-  if (input.kind === 'building' && !input.moving && !input.shatterAt) solids = breakWeakBuildingConnections(solids, connections)
-  const components = input.shatterAt ? [solids] : connectedGroups(solids, connections)
-  const limit = input.fragmentLimit ?? MAX_BUILDING_FRAGMENTS
-  const groups = input.shatterAt ? splitBuildingDebris(components, [input.shatterAt], limit)
-    : input.kind === 'building' ? buildingFragments(components, input.shots.map(shot => shot.point), limit, input.moving)
-      : components
-  if (groups !== components) {
-    solids = groups.flat()
-    connections = fragmentConnections(groups, connections)
-  }
+  const { solids, groups, connections, supportedCount } = groupMaterial(input)
   const indices = new Map(solids.map((cell, i) => [cell, i]))
   const edges: number[] = []
   for (const [cell, neighbors] of connections) for (const other of neighbors) {
@@ -100,8 +108,8 @@ export function carve(input: CarveInput): CarveOutput {
   }
   const localSolids: (LaserSolid[] | null)[] = []
   const groupInfo: CarveOutput['groupInfo'] = []
-  const geometry = groups.map(cells => {
-    const grounded = !input.shatterAt && !input.moving && input.kind !== 'car' && cells.some(cell => cell.bounds.min.y <= .08)
+  const geometry = groups.map((cells, index) => {
+    const grounded = !input.shatterAt && index < supportedCount && !input.moving && input.kind !== 'car' && cells.some(cell => cell.structural && cell.bounds.min.y <= .08)
     const preserve = groups.length === 1 && input.visible && (grounded || input.moving)
     const center = new THREE.Vector3()
     if (!grounded && !preserve) {
@@ -132,7 +140,7 @@ export function carve(input: CarveInput): CarveOutput {
   const physics = groups.map((cells, i) => {
     const local = localSolids[i] ?? cells
     const collidable = new Set(collisionCells(local, input.kind, !groupInfo[i].grounded))
-    return local.map(cell => collidable.has(cell) ? convexMeshData(cell) : null)
+    return local.map(cell => collidable.has(cell) && !isBox(cell) && !originals.has(cell) ? convexMeshData(cell) : null)
   })
   return {
     solids: solids.map(cell => originals.get(cell) ?? cell),

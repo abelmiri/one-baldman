@@ -1,3 +1,4 @@
+import { FallPhysics } from './FallPhysics'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
@@ -13,17 +14,8 @@ type Part = {
   previousPosition: THREE.Vector3
   previousRotation: THREE.Quaternion
   previousVelocity: THREE.Vector3
-  inertia: number
   targetPosition: THREE.Vector3
   targetRotation: THREE.Quaternion
-}
-type AngularJoint = {
-  parent: Part
-  child: Part
-  limits: [number, number, number]
-  inertia: number
-  motor: RAPIER.SphericalImpulseJoint
-  stiffness: number
 }
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
 const STAND_HEIGHT = 1.23
@@ -31,12 +23,10 @@ const MAX_STEP_HEIGHT = .4
 const RUN_SPEED = 6.40332
 const FLIGHT_BOOST_DURATION = 3.5
 const FLIGHT_BOOST_RELEASE_DURATION = .65
-const PROTECTION_POWER = 100
 
 type PoseLink = {
   parent: Part; child: Part; anchor1: THREE.Vector3; anchor2: THREE.Vector3
-  axis?: THREE.Vector3
-}
+} & ({ axis: THREE.Vector3; limits: [number, number] } | { axis?: undefined; limits: [number, number, number] })
 
 // Physical bodies never collide with the cape. Kinematic copies provide its
 // collision surface and collar anchors, including while the real body ragdolls.
@@ -54,14 +44,11 @@ type FlightContactHandler = (collider: RAPIER.Collider, from: THREE.Vector3Like,
 export class Ragdoll {
   readonly parts = new Map<string, Part>()
   readonly meshes: THREE.Object3D[] = []
-  private angularJoints: AngularJoint[] = []
+  private fall?: FallPhysics
   private poseLinks: PoseLink[] = []
   private legs: LegIK[]
   private controller: RAPIER.KinematicCharacterController
   readonly capeBodies = new Map<string, RAPIER.RigidBody>()
-  private ballMotors = new Map<string, AngularJoint>()
-  private hinges = new Map<string, RAPIER.RevoluteImpulseJoint>()
-  private poseActive: boolean | null = null
   private released = false
   private collisionProtected = false
   private heldSupportHeight: number | null = null
@@ -74,6 +61,8 @@ export class Ragdoll {
   private flightFrom = new THREE.Vector3()
   private flightTo = new THREE.Vector3()
   private recovery: { style: GetUpStyle; age: number; duration: number; height: number; rotation: THREE.Quaternion } | null = null
+  private releasePose = new Map<Part, THREE.Quaternion>()
+  private blendAge = Infinity
   private direction = new THREE.Vector3()
   private moveVelocity = new THREE.Vector3()
   private running = false
@@ -104,6 +93,7 @@ export class Ragdoll {
   private poseResponse = 14
   private ballTargets = new Map<string, THREE.Vector3>()
   private hingeTargets = new Map<string, number>()
+  private ballLimits = new Map<string, [number, number, number]>()
   private hingeLimits = new Map<string, [number, number]>()
   private ownBodies = new Set<number>()
   private ownColliders = new Set<number>()
@@ -133,9 +123,6 @@ export class Ragdoll {
   private standing = false
   private q1 = new THREE.Quaternion()
   private q2 = new THREE.Quaternion()
-  private inverseRotation = new THREE.Quaternion()
-  private rotation = new THREE.Vector3()
-  private torque = new THREE.Vector3()
   private velocity = new THREE.Vector3()
   private position = new THREE.Vector3()
   private impactTime = 0
@@ -146,15 +133,10 @@ export class Ragdoll {
   private contactPoint = new THREE.Vector3()
   private contactNormal = new THREE.Vector3()
   private impactVelocity = new THREE.Vector3()
-  private protection = 0
-  private protectionHold = 0
-  private protectionSide = 0
-  private supported = false
-  private protectionRay = new RAPIER.Ray(v(0, 0, 0), v(0, -1, 0))
-  private disposeAppearance: () => void
+  readonly appearance: ReturnType<typeof addHeroAppearance>
 
   /** Muscle engagement, useful for inspecting the physical protective reflex. */
-  get protectionStrength() { return this.protection }
+  get protectionStrength() { return this.fall?.strength ?? 0 }
 
   constructor(private world: RAPIER.World, private scene: THREE.Scene, z: number, standing: boolean,
     private onImpact: ImpactHandler = () => {}, onAppearanceReady = () => {}) {
@@ -181,10 +163,10 @@ export class Ragdoll {
     const chest = box('chest', 'سینه', point(0, 1.77), v(0.30, 0.20, 0.17), 12, '#234db2')
     const neck = ball('neck', 'گردن', point(0, 2.055), 0.085, 0.8, '#efad87')
     const head = ball('head', 'سر', point(0, 2.295), 0.19, 4, '#efad87')
-    this.spherical(pelvis, abdomen, point(0, 1.30), [0.45, 0.5, 0.35], 16)
-    this.spherical(abdomen, chest, point(0, 1.565), [0.4, 0.5, 0.35], 20)
-    this.spherical(chest, neck, point(0, 1.99), [0.45, 0.55, 0.35], 70)
-    this.spherical(neck, head, point(0, 2.12), [1.05, 0.8, 0.5], 50)
+    this.spherical(pelvis, abdomen, point(0, 1.30), [0.45, 0.5, 0.35])
+    this.spherical(abdomen, chest, point(0, 1.565), [0.4, 0.5, 0.35])
+    this.spherical(chest, neck, point(0, 1.99), [0.45, 0.55, 0.35])
+    this.spherical(neck, head, point(0, 2.12), [1.05, 0.8, 0.5])
 
     for (const sign of [-1, 1]) {
       const side = sign === -1 ? 'right' : 'left'
@@ -195,10 +177,10 @@ export class Ragdoll {
       const upperArm = limb(`${side}UpperArm`, `بازوی ${label}`, point(sign * 0.445, 1.86), elbow, 0.112, 2.3)
       const forearm = limb(`${side}Forearm`, `ساعد ${label}`, elbow, wrist, 0.087, 1.4)
       const hand = box(`${side}Hand`, `دست و مچ ${label}`, point(sign * 0.85, 0.995, 0.015), v(0.075, 0.10, 0.055), 0.6, '#efad87')
-      this.spherical(chest, shoulder, point(sign * 0.30, 1.91), [2.8, 1.3, 1.5], 3)
+      this.spherical(chest, shoulder, point(sign * 0.30, 1.91), [2.8, 1.3, 1.5])
       this.hinge(shoulder, upperArm, point(sign * 0.445, 1.86), v(0, 0, sign), -0.35, 1.65)
       this.hinge(upperArm, forearm, elbow, v(1, 0, 0), -2.5, 0.08)
-      this.spherical(forearm, hand, wrist, [0.9, 0.55, 0.6], 2)
+      this.spherical(forearm, hand, wrist, [0.9, 0.55, 0.6])
 
       const hip = point(sign * 0.17, 1.055)
       const knee = point(sign * 0.205, 0.60)
@@ -207,12 +189,12 @@ export class Ragdoll {
       const shin = limb(`${side}Shin`, `ساق ${label}`, knee, anklePoint, 0.10, 3)
       const ankle = ball(`${side}Ankle`, `مچ پای ${label}`, anklePoint, 0.068, 0.45, '#bc2334')
       const foot = box(`${side}Foot`, `کف پای ${label}`, point(sign * 0.225, 0.015, 0.10), v(0.105, 0.09, 0.205), 0.9, '#bc2334')
-      this.spherical(pelvis, thigh, hip, [1.55, 0.7, 0.75], 5)
+      this.spherical(pelvis, thigh, hip, [1.55, 0.7, 0.75])
       this.hinge(thigh, shin, knee, v(1, 0, 0), -0.05, 2.45)
-      this.spherical(shin, ankle, anklePoint, [0.3, 0.45, 0.3], 2)
+      this.spherical(shin, ankle, anklePoint, [0.3, 0.45, 0.3])
       this.hinge(ankle, foot, point(sign * 0.225, 0.10), v(1, 0, 0), -0.65, 0.75)
     }
-    this.disposeAppearance = addHeroAppearance(this.parts, onAppearanceReady)
+    this.appearance = addHeroAppearance(this.parts, onAppearanceReady)
     this.legs = ['left', 'right'].map(side => {
       const links = this.poseLinks.filter(({ child }) =>
         ['Thigh', 'Shin', 'Ankle', 'Foot'].some(limb => child.mesh.userData.partId === side + limb))
@@ -244,6 +226,7 @@ export class Ragdoll {
     for (let i = 0; i < this.seatBody.numColliders(); i++) this.ownColliders.add(this.seatBody.collider(i).handle)
     this.seat.visible = false
     scene.add(this.seat)
+    this.standing = !standing
     this.setStanding(standing)
     this.sync()
   }
@@ -253,7 +236,7 @@ export class Ragdoll {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z)
       .setLinearDamping(0.2).setAngularDamping(1.4).setCcdEnabled(true)
-      .setAdditionalSolverIterations(1))
+      .setAdditionalSolverIterations(5))
     const shape = this.world.createCollider(collider.setMass(mass).setFriction(0.8).setRestitution(0)
       .setCollisionGroups(BODY_GROUPS).setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL), body)
     this.ownColliders.add(shape.handle)
@@ -262,13 +245,11 @@ export class Ragdoll {
     mesh.userData.partId = id
     mesh.castShadow = mesh.receiveShadow = true
     this.scene.add(mesh)
-    const moments = body.principalInertia()
     const part = {
       body, mesh, label,
       previousPosition: position.clone(),
       previousRotation: new THREE.Quaternion(),
       previousVelocity: new THREE.Vector3(),
-      inertia: Math.min(moments.x, moments.y, moments.z),
       targetPosition: position.clone(), targetRotation: new THREE.Quaternion(),
     }
     this.parts.set(id, part)
@@ -277,39 +258,17 @@ export class Ragdoll {
     return part
   }
 
-  private local(part: Part, point: THREE.Vector3) {
-    return point.clone().sub(part.body.translation()).applyQuaternion(new THREE.Quaternion().copy(part.body.rotation()).invert())
-  }
-
-  private spherical(parent: Part, child: Part, point: THREE.Vector3, limits: AngularJoint['limits'], stiffness: number) {
-    const joint = this.world.createImpulseJoint(RAPIER.JointData.spherical(this.local(parent, point), this.local(child, point)),
-      parent.body, child.body, true)
-    joint.setContactsEnabled(false)
-    // Rapier 0.21 may classify a spherical joint as Generic. Wrap the same handle
-    // with its spherical API to configure the three angular motors safely.
-    const motor = new RAPIER.SphericalImpulseJoint(this.world.impulseJoints.raw, this.world.bodies, joint.handle)
-    const inertia = 1 / (1 / parent.inertia + 1 / child.inertia)
-    for (const axis of [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ]) {
-      motor.configureMotorModel(axis, RAPIER.MotorModel.ForceBased)
-      motor.configureMotorPosition(axis, 0, stiffness, 2 * Math.sqrt(stiffness * inertia))
-      motor.setMotorMaxForce(axis, 45)
-    }
-    this.poseLinks.push({ parent, child, anchor1: this.local(parent, point), anchor2: this.local(child, point) })
-    const record = { parent, child, limits, inertia, motor, stiffness }
-    this.angularJoints.push(record)
-    this.ballMotors.set(child.mesh.userData.partId, record)
+  private spherical(parent: Part, child: Part, point: THREE.Vector3, limits: [number, number, number]) {
+    this.ballLimits.set(child.mesh.userData.partId, limits)
+    this.poseLinks.push({ parent, child, limits, anchor1: point.clone().sub(parent.targetPosition),
+      anchor2: point.clone().sub(child.targetPosition) })
   }
 
   private hinge(parent: Part, child: Part, point: THREE.Vector3, axis: THREE.Vector3, min: number, max: number) {
-    const joint = this.world.createImpulseJoint(RAPIER.JointData.revolute(this.local(parent, point), this.local(child, point), axis),
-      parent.body, child.body, true) as RAPIER.RevoluteImpulseJoint
-    joint.setContactsEnabled(false)
-    joint.setLimits(min, max)
-    joint.configureMotorPosition(0, 3, 1.2)
-    joint.setMotorMaxForce(6)
-    this.poseLinks.push({ parent, child, anchor1: this.local(parent, point), anchor2: this.local(child, point), axis })
-    this.hinges.set(child.mesh.userData.partId, joint)
-    this.hingeLimits.set(child.mesh.userData.partId, [min, max])
+    const limits: [number, number] = [min, max]
+    this.hingeLimits.set(child.mesh.userData.partId, limits)
+    this.poseLinks.push({ parent, child, axis, limits, anchor1: point.clone().sub(parent.targetPosition),
+      anchor2: point.clone().sub(child.targetPosition) })
   }
 
   setMovement(x: number, z: number, running: boolean, sitting: boolean, y = 0) {
@@ -416,14 +375,11 @@ export class Ragdoll {
     this.recovery = null
     this.setStanding(false)
     this.released = true
-    this.configurePose(false)
     this.direction.set(0, 0, 0)
     this.sitting = false
     this.sitBlend = 0
     this.seatVisible = this.seat.visible = false
     this.setSeatCollision(false)
-    // Keep the current momentum, but remove any remaining balance torque immediately.
-    this.parts.forEach(({ body }) => body.resetTorques(true))
   }
 
   regainControl(preserveHeight = false) {
@@ -456,6 +412,13 @@ export class Ragdoll {
     const style: GetUpStyle = Math.abs(side.y) > Math.abs(forward.y)
       ? (side.y < 0 ? 'left' : 'right') : (forward.y < 0 ? 'front' : 'back')
     this.released = false
+    this.blendAge = 0
+    this.releasePose.clear()
+    for (const { parent, child } of this.poseLinks) {
+      const local = new THREE.Quaternion().copy(parent.body.rotation()).invert().multiply(this.q1.copy(child.body.rotation()))
+      this.releasePose.set(child, local)
+    }
+    this.releasePose.set(this.parts.get('pelvis')!, new THREE.Quaternion().copy(pelvis.rotation()))
     pelvis.setEnabledTranslations(true, true, true, true)
     this.setStanding(true, true)
     if (grounded) {
@@ -567,86 +530,32 @@ export class Ragdoll {
     }
   }
 
-  private configurePose(active: boolean) {
-    if (this.poseActive === active) return
-    this.poseActive = active
-    this.ballTargets.clear()
-    this.hingeTargets.clear()
-    this.animation.resetFeet()
-    if (!active) {
-      for (const { motor } of this.angularJoints) {
-        for (const axis of [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ]) {
-          motor.configureMotor(axis, 0, 0, 0, 0)
-          motor.setMotorMaxForce(axis, 0)
-        }
-      }
-      for (const joint of this.hinges.values()) {
-        joint.configureMotor(0, 0, 0, 0)
-        joint.setMotorMaxForce(0)
-      }
-      return
-    }
-    // Restore the passive torso motors as well when enabling the active pose.
-    for (const { motor, stiffness, inertia } of this.angularJoints) {
-      for (const axis of [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ]) {
-        motor.configureMotorPosition(axis, 0, stiffness, 2 * Math.sqrt(stiffness * inertia))
-        motor.setMotorMaxForce(axis, 45)
-      }
-    }
-    for (const side of ['left', 'right']) {
-      for (const [part, stiffness, maxForce] of [['Thigh', 220, 110], ['Ankle', 40, 35], ['Shoulder', 45, 35], ['Hand', 8, 8]] as const) {
-        const joint = this.ballMotors.get(`${side}${part}`)!
-        for (const axis of [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ]) {
-          joint.motor.configureMotorPosition(axis, 0, stiffness, 2 * Math.sqrt(stiffness * joint.inertia))
-          joint.motor.setMotorMaxForce(axis, maxForce)
-        }
-      }
-      for (const [part, stiffness, damping, maxForce] of [['Shin', 100, 4, 85], ['Foot', 60, 3, 35], ['Forearm', 24, 3, 20], ['UpperArm', 32, 3, 35]] as const) {
-        const joint = this.hinges.get(`${side}${part}`)!
-        joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
-        joint.configureMotorPosition(0, stiffness, damping)
-        joint.setMotorMaxForce(maxForce)
-      }
-    }
-  }
-
-  private ballPose(id: string, angle: number, stiffness: number, yaw = 0, roll = 0, response = this.poseResponse) {
-    const joint = this.ballMotors.get(id)!
-    let previous = this.ballTargets.get(id)
-    if (!previous) {
-      previous = new THREE.Vector3()
-      this.ballTargets.set(id, previous)
-    }
+  private ballPose(id: string, angle: number, yaw = 0, roll = 0, response = this.poseResponse) {
+    const limits = this.ballLimits.get(id)!
+    let angles = this.ballTargets.get(id)
+    if (!angles) this.ballTargets.set(id, angles = new THREE.Vector3())
+    this.position.set(angle, yaw, roll)
     for (let i = 0; i < 3; i++) {
-      const axis = i === 0 ? RAPIER.JointAxis.AngX : i === 1 ? RAPIER.JointAxis.AngY : RAPIER.JointAxis.AngZ
-      const angleTarget = i === 0 ? angle : i === 1 ? yaw : roll
-      const target = THREE.MathUtils.clamp(angleTarget, -joint.limits[i] * .95, joint.limits[i] * .95)
-      const current = previous.getComponent(i)
-      const next = THREE.MathUtils.damp(current, target, response, this.poseDt)
-      joint.motor.configureMotor(axis, next, THREE.MathUtils.clamp((next - current) / this.poseDt, -8, 8),
-        stiffness, 2 * Math.sqrt(stiffness * joint.inertia))
-      previous.setComponent(i, next)
+      const value = THREE.MathUtils.clamp(this.position.getComponent(i), -limits[i] * .95, limits[i] * .95)
+      angles.setComponent(i, THREE.MathUtils.damp(angles.getComponent(i), value, response, this.poseDt))
     }
   }
 
-  private hingePose(id: string, angle: number, stiffness: number, damping: number) {
+  private hingePose(id: string, angle: number) {
     const limits = this.hingeLimits.get(id)!
-    const current = this.hingeTargets.get(id) ?? 0
     const target = THREE.MathUtils.clamp(angle, limits[0], limits[1])
-    const next = THREE.MathUtils.damp(current, target, this.poseResponse, this.poseDt)
-    this.hinges.get(id)!.configureMotor(next, THREE.MathUtils.clamp((next - current) / this.poseDt, -8, 8), stiffness, damping)
-    this.hingeTargets.set(id, next)
+    this.hingeTargets.set(id, THREE.MathUtils.damp(this.hingeTargets.get(id) ?? 0, target, this.poseResponse, this.poseDt))
   }
 
   private applyLimbPose(side: 'left' | 'right', pose: LimbPose, sitting = 0) {
-    this.ballPose(`${side}Thigh`, THREE.MathUtils.lerp(pose.hip, -1.45, sitting), 220, 0, pose.hipRoll * (1 - sitting))
-    this.ballPose(`${side}Ankle`, pose.ankle * (1 - sitting), 40, 0, pose.ankleRoll * (1 - sitting))
-    this.ballPose(`${side}Shoulder`, THREE.MathUtils.lerp(pose.shoulder, -.25, sitting), 45, 0, pose.shoulderRoll * (1 - sitting))
-    this.ballPose(`${side}Hand`, pose.wrist * (1 - sitting), 8)
-    this.hingePose(`${side}UpperArm`, THREE.MathUtils.lerp(pose.upperArm, -.12, sitting), 32, 3)
-    this.hingePose(`${side}Shin`, THREE.MathUtils.lerp(pose.knee, 1.5, sitting), 100, 4)
-    this.hingePose(`${side}Foot`, pose.foot * (1 - sitting), 60, 3)
-    this.hingePose(`${side}Forearm`, THREE.MathUtils.lerp(pose.elbow, -.85, sitting), 24, 3)
+    this.ballPose(`${side}Thigh`, THREE.MathUtils.lerp(pose.hip, -1.45, sitting), 0, pose.hipRoll * (1 - sitting))
+    this.ballPose(`${side}Ankle`, pose.ankle * (1 - sitting), 0, pose.ankleRoll * (1 - sitting))
+    this.ballPose(`${side}Shoulder`, THREE.MathUtils.lerp(pose.shoulder, -.25, sitting), 0, pose.shoulderRoll * (1 - sitting))
+    this.ballPose(`${side}Hand`, pose.wrist * (1 - sitting))
+    this.hingePose(`${side}UpperArm`, THREE.MathUtils.lerp(pose.upperArm, -.12, sitting))
+    this.hingePose(`${side}Shin`, THREE.MathUtils.lerp(pose.knee, 1.5, sitting))
+    this.hingePose(`${side}Foot`, pose.foot * (1 - sitting))
+    this.hingePose(`${side}Forearm`, THREE.MathUtils.lerp(pose.elbow, -.85, sitting))
   }
 
   private applyHeadPose(chestRotation?: THREE.Quaternion) {
@@ -658,12 +567,12 @@ export class Ragdoll {
       this.headAim.setFromEuler(this.headEuler).premultiply(this.q2.copy(chestRotation).invert())
       // Split the complete relative rotation across neck and head. This also
       // cancels body bank and twist, keeping the eyes level with camera aim.
-      for (const [id, share, stiffness] of [['neck', .32, 70], ['head', .68, 50]] as const) {
+      for (const [id, share] of [['neck', .32], ['head', .68]] as const) {
         this.headShare.identity().slerp(this.headAim, share)
         this.headEuler.setFromQuaternion(this.headShare, 'XYZ')
         // The body is already smoothed. Counter-rotation must follow it in the
         // same frame, otherwise the eyes drift off target during direction changes.
-        this.ballPose(id, this.headEuler.x, stiffness, this.headEuler.y, this.headEuler.z, Infinity)
+        this.ballPose(id, this.headEuler.x, this.headEuler.y, this.headEuler.z, Infinity)
       }
       return
     }
@@ -671,11 +580,11 @@ export class Ragdoll {
       const pitch = -Math.asin(THREE.MathUtils.clamp(this.viewDirection.y, -1, 1)) - this.animation.pitch
       const yaw = Math.atan2(this.viewDirection.x, this.viewDirection.z) - this.heading
       const turn = Math.atan2(Math.sin(yaw), Math.cos(yaw))
-      this.ballPose('neck', pitch * .32 - this.animation.blowWeight * .08, 70, turn * .4)
-      this.ballPose('head', pitch * .68 + this.animation.blowWeight * .16, 50, turn * .6)
+      this.ballPose('neck', pitch * .32 - this.animation.blowWeight * .08, turn * .4)
+      this.ballPose('head', pitch * .68 + this.animation.blowWeight * .16, turn * .6)
     } else {
-      this.ballPose('neck', this.animation.neck * (1 - this.sitBlend), 70)
-      this.ballPose('head', this.animation.head * (1 - this.sitBlend), 50)
+      this.ballPose('neck', this.animation.neck * (1 - this.sitBlend))
+      this.ballPose('head', this.animation.head * (1 - this.sitBlend))
     }
   }
 
@@ -750,7 +659,6 @@ export class Ragdoll {
     this.poseDt = dt
     this.poseResponse = this.falling ? 96 : this.airborne || this.recovery ? 14 : this.running ? 96 : 22
     const active = this.standing
-    this.configurePose(active)
     if (!active) {
       this.moveVelocity.multiplyScalar(Math.exp(-12 * dt))
       return
@@ -874,7 +782,10 @@ export class Ragdoll {
     if (this.released && enabled) return
     if (enabled === this.standing) return
     this.standing = enabled
-    this.protection = this.protectionHold = this.protectionSide = 0
+    this.ballTargets.clear()
+    this.hingeTargets.clear()
+    this.fall?.dispose()
+    this.fall = undefined
     this.airborne = this.falling = this.flightHeld = this.ascentHeld = this.descending = false
     this.flightBlend = this.verticalVelocity = this.landingImpact = this.turnRate = 0
     this.flightBoost = 0
@@ -897,7 +808,7 @@ export class Ragdoll {
       this.standHeight = this.groundHeight + STAND_HEIGHT - .04
       if (!preserveHeight) this.supportTarget.y = this.standHeight
     }
-    this.parts.forEach(({ body }) => body.wakeUp())
+    if (!enabled) this.fall = new FallPhysics(this.world, this.poseLinks, this.parts.get('chest')!.body)
   }
 
   private createCapeBodies() {
@@ -924,6 +835,11 @@ export class Ragdoll {
     pelvis.targetPosition.copy(this.supportTarget)
     this.q1.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -this.animation.twist)
     pelvis.targetRotation.copy(this.torsoTarget).multiply(this.q1)
+    // Blend in joint space so the hand-off cannot stretch limbs or turn a
+    // pose change into a high-speed contact with nearby scenery.
+    this.blendAge += this.poseDt
+    if (this.blendAge >= .28 && this.releasePose.size) this.releasePose.clear()
+    this.blendFromRelease(pelvis, pelvis.targetRotation)
     // Links are constructed from torso to fingertips/toes, in parent-first order.
     for (const link of this.poseLinks) {
       if (this.airborne && link.child.mesh.userData.partId === 'neck') this.applyHeadPose(link.parent.targetRotation)
@@ -932,6 +848,11 @@ export class Ragdoll {
     if (!this.airborne && !this.recovery && this.sitBlend < .12) {
       this.legs.forEach((leg, index) => leg.solve(this.animation.feet[index], this.heading))
     }
+  }
+
+  private blendFromRelease(part: Part, target: THREE.Quaternion) {
+    const start = this.releasePose.get(part)
+    if (start) target.slerp(start, 1 - THREE.MathUtils.smoothstep(this.blendAge, 0, .28))
   }
 
   private animateLink({ parent, child, anchor1, anchor2, axis }: PoseLink) {
@@ -943,6 +864,7 @@ export class Ragdoll {
         (angles?.y ?? 0) + (id === 'abdomen' || id === 'chest' ? this.animation.twist : 0), angles?.z ?? 0, 'XYZ')
       this.q1.setFromEuler(this.flightEuler)
     }
+    this.blendFromRelease(child, this.q1)
     child.targetRotation.copy(parent.targetRotation).multiply(this.q1)
     child.targetPosition.copy(anchor1).applyQuaternion(parent.targetRotation).add(parent.targetPosition)
       .sub(this.position.copy(anchor2).applyQuaternion(child.targetRotation))
@@ -982,7 +904,7 @@ export class Ragdoll {
     return !!hit && hit.normal.y > .65
   }
 
-  private sweepForImpact(dt: number) {
+  private sweepForImpact(dt: number, onContact?: ContactHandler) {
     for (const [id, { body, targetPosition }] of this.parts) {
       this.velocity.copy(targetPosition).sub(body.translation()).divideScalar(dt)
       if (this.velocity.lengthSq() < 1e-6) continue
@@ -1010,7 +932,10 @@ export class Ragdoll {
           this.impactVelocity.copy(this.velocity)
           const obstacle = hit.collider.parent()
           if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(hit.witness1))
-          this.emitImpact(hit.witness1, hit.normal1, Math.max(0, -this.impactVelocity.dot(this.contactNormal)))
+          const closing = Math.max(0, -this.impactVelocity.dot(this.contactNormal))
+          if (closing <= .001 && this.isLowerLeg(id)) continue
+          onContact?.(hit.collider, hit.witness1, hit.normal1, closing)
+          this.emitImpact(hit.witness1, hit.normal1, closing)
           return true
         }
       }
@@ -1033,7 +958,7 @@ export class Ragdoll {
           this.impactVelocity.copy(this.velocity)
           const obstacle = hit.collider.parent()
           if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(hit.witness1))
-          onContact(hit.collider, hit.witness1, hit.normal1, this.impactVelocity.length())
+          onContact(hit.collider, hit.witness1, hit.normal1, Math.max(0, -this.impactVelocity.dot(hit.normal1)))
         }
       }
     }
@@ -1069,142 +994,50 @@ export class Ragdoll {
     const canRelease = this.standing && !this.released && !this.recovery && !this.collisionProtected
     let impact = false
     let strongest = 0
-    this.supported = false
+    if (this.fall) this.fall.supported = false
     for (const [id, { body, previousVelocity }] of this.parts) {
-      for (let i = 0; i < body.numColliders(); i++) {
-        const collider = body.collider(i)
-        this.world.contactPairsWith(collider, other => {
-          if (!this.isGroundCollider(other)) return
-          if (this.breakingFlight && this.flightBuilding?.(other)) return
-          const footSupport = id.endsWith('Foot') && this.isFootSupport(other, collider)
-          this.world.contactPair(collider, other, (manifold, flipped) => {
-            this.contactNormal.copy(manifold.normal()).multiplyScalar(flipped ? 1 : -1)
-            for (let j = 0; j < manifold.numContacts(); j++) {
-              if (manifold.contactDist(j) > .01) continue
-              if (this.contactNormal.y > .5) this.supported = true
-              const local = flipped ? manifold.localContactPoint2(j) : manifold.localContactPoint1(j)
-              if (!local) continue
-              this.contactPoint.copy(local).applyQuaternion(this.q1.copy(collider.rotation())).add(collider.translation())
-              const walkable = footSupport || this.isSupportContact(this.contactNormal)
-                || (this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal))
-              if (walkable) continue
-              if (onContact && manifold.contactDist(j) <= .001) {
-                const surface = flipped ? manifold.localContactPoint1(j) : manifold.localContactPoint2(j)
-                if (surface) {
-                  const point = new THREE.Vector3().copy(surface).applyQuaternion(new THREE.Quaternion().copy(other.rotation())).add(other.translation())
-                  this.impactVelocity.copy(previousVelocity)
-                  const obstacle = other.parent()
-                  if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(point))
-                  onContact(other, point, this.contactNormal, this.impactVelocity.length())
-                }
-              }
-              this.impactVelocity.copy(previousVelocity)
-              const obstacle = other.parent()
-              if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(this.contactPoint))
-              // Destruction still receives the contact, but a breakable prop cannot knock
-              // the controlled hero down above its destruction threshold (including rubble).
-              if (this.impactPassThrough?.(other, Math.max(this.impactVelocity.length(),
-                Math.hypot(this.moveVelocity.length(), this.verticalVelocity)))) continue
-              if (canRelease && manifold.contactDist(j) <= .001) impact = true
-              const speed = Math.max(0, -this.impactVelocity.dot(this.contactNormal))
-              if (speed > strongest) {
-                strongest = speed
-                this.impactPoint.copy(this.contactPoint)
-                this.impactNormal.copy(this.contactNormal)
-              }
-            }
-          })
+      const collider = body.collider(0)
+      this.world.contactPairsWith(collider, other => {
+        if (!this.isGroundCollider(other) || (this.breakingFlight && this.flightBuilding?.(other))) return
+        const obstacle = other.parent()
+        const footSupport = this.standing && id.endsWith('Foot') && this.isFootSupport(other, collider)
+        this.world.contactPair(collider, other, (manifold, flipped) => {
+          this.contactNormal.copy(manifold.normal()).multiplyScalar(flipped ? 1 : -1)
+          if (this.fall && this.contactNormal.y > .5 && manifold.numContacts()) this.fall.supported = true
+          // The same upward normal is ordinary support when walking and a
+          // real impact when a free body lands on a rooftop.
+          if (this.standing && (footSupport || this.isSupportContact(this.contactNormal))) return
+          let deepest = -1, distance = .001
+          for (let j = 0; j < manifold.numContacts(); j++) {
+            const separation = manifold.contactDist(j)
+            if (separation <= distance) { deepest = j; distance = separation }
+          }
+          if (deepest < 0) return
+          const local = flipped ? manifold.localContactPoint1(deepest) : manifold.localContactPoint2(deepest)
+          if (!local) return
+          this.contactPoint.copy(local).applyQuaternion(this.q1.copy(other.rotation())).add(other.translation())
+          if (this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal)) return
+          this.impactVelocity.copy(previousVelocity)
+          if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(this.contactPoint))
+          const closing = Math.max(0, -this.impactVelocity.dot(this.contactNormal))
+          // A trailing boot can brush the lip of a roof as it moves away.
+          if (closing <= .001 && this.isLowerLeg(id)) return
+          onContact?.(other, this.contactPoint, this.contactNormal, closing)
+          if (this.standing && this.impactPassThrough?.(other, Math.max(this.impactVelocity.length(),
+            Math.hypot(this.moveVelocity.length(), this.verticalVelocity)))) return
+          impact = true
+          if (closing > strongest) {
+            strongest = closing
+            this.impactPoint.copy(this.contactPoint)
+            this.impactNormal.copy(this.contactNormal)
+          }
         })
-      }
+      })
     }
     if (canRelease && impact) this.release()
     if (strongest >= 1.4) {
-      if (!this.standing) this.braceForImpact(this.impactNormal, strongest)
+      this.fall?.brace(this.impactNormal, strongest)
       this.emitImpact(this.impactPoint, this.impactNormal, strongest)
-    } else if (canRelease && impact) this.protectionHold = .45
-  }
-
-  private braceForImpact(normal: THREE.Vector3Like, speed: number) {
-    this.protectionHold = Math.max(this.protectionHold, THREE.MathUtils.clamp(speed * .045, .3, .85))
-    // The normal points away from the obstacle. Choose the exposed side in the
-    // chest's frame; this works while tumbling and for impacts from moving cars.
-    this.inverseRotation.copy(this.parts.get('chest')!.body.rotation()).invert()
-    this.contactNormal.copy(normal).negate().applyQuaternion(this.inverseRotation)
-    this.protectionSide = THREE.MathUtils.clamp(this.contactNormal.x * 1.6, -1, 1)
-  }
-
-  private updateProtection(dt: number) {
-    const pelvis = this.parts.get('pelvis')!.body
-    this.protectionHold = Math.max(0, this.protectionHold - dt)
-    const speed = this.velocity.copy(pelvis.linvel()).length()
-    // Anticipate a surface for a quarter second along the actual trajectory.
-    // Ignore body/cape copies and sensors, just as the collision release does.
-    if (speed > 1.5) {
-      this.protectionRay.origin = this.parts.get('chest')!.body.translation()
-      this.protectionRay.dir = this.velocity.multiplyScalar(1 / speed)
-      const hit = this.world.castRayAndGetNormal(this.protectionRay, speed * .28 + .3, true,
-        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, this.isGroundCollider)
-      if (hit) this.braceForImpact(hit.normal, speed)
-    }
-    const falling = !this.supported && pelvis.linvel().y < -.8
-    const target = this.protectionHold > 0 ? 1 : falling ? .72 : 0
-    this.protection = THREE.MathUtils.damp(this.protection, target, target > this.protection ? 13 : 3.2, dt)
-    const strength = this.protection < .015 ? 0 : this.protection
-    const musclePower = strength * PROTECTION_POWER
-    // Finite joint torques only: never balance, teleport or brake the root.
-    // Opposing muscle forces preserve the body's linear impact momentum.
-    const ball = (id: string, x: number, y: number, z: number, spring: number, maxForce: number) => {
-      const joint = this.ballMotors.get(id)!
-      const angles = [x, y, z]
-      for (let i = 0; i < 3; i++) {
-        angles[i] = THREE.MathUtils.clamp(angles[i], -joint.limits[i] * .9, joint.limits[i] * .9)
-      }
-      // A single quaternion spring avoids competing Euler-axis motors at the
-      // large shoulder angles needed to bring the fists beside the temples.
-      this.flightEuler.set(angles[0], angles[1], angles[2], 'XYZ')
-      this.q1.copy(joint.parent.body.rotation())
-      this.q2.setFromEuler(this.flightEuler).premultiply(this.q1)
-      this.inverseRotation.copy(joint.child.body.rotation()).invert()
-      this.q2.multiply(this.inverseRotation).normalize()
-      if (this.q2.w < 0) this.q2.set(-this.q2.x, -this.q2.y, -this.q2.z, -this.q2.w)
-      const sine = Math.hypot(this.q2.x, this.q2.y, this.q2.z)
-      const angle = sine > 1e-6 ? 2 * Math.atan2(sine, this.q2.w) / sine : 2
-      this.rotation.set(this.q2.x, this.q2.y, this.q2.z).multiplyScalar(angle)
-      const stiffness = spring * musclePower
-      const damping = 2 * Math.sqrt(stiffness * joint.inertia)
-      this.velocity.copy(joint.child.body.angvel()).sub(this.position.copy(joint.parent.body.angvel()))
-      this.torque.copy(this.rotation).multiplyScalar(stiffness).addScaledVector(this.velocity, -damping)
-        .divideScalar(1 + damping * dt / joint.inertia + stiffness * dt * dt / joint.inertia)
-        .clampLength(0, maxForce * musclePower)
-      if (strength) {
-        joint.child.body.addTorque(this.torque, true)
-        joint.parent.body.addTorque(this.torque.multiplyScalar(-1), true)
-      }
-    }
-    const hinge = (id: string, angle: number, spring: number, maxForce: number) => {
-      const joint = this.hinges.get(id)!
-      const limits = this.hingeLimits.get(id)!
-      joint.configureMotorModel(RAPIER.MotorModel.ForceBased)
-      joint.configureMotorPosition(THREE.MathUtils.clamp(angle, limits[0], limits[1]), spring * musclePower,
-        1.6 * strength * Math.sqrt(PROTECTION_POWER))
-      joint.setMotorMaxForce(maxForce * musclePower)
-    }
-    ball('abdomen', .20, 0, -.05 * this.protectionSide, 34, 12)
-    ball('chest', .16, 0, -.08 * this.protectionSide, 38, 14)
-    ball('neck', .16, 0, 0, 18, 5)
-    ball('head', .32, -.12 * this.protectionSide, 0, 20, 5)
-    for (const sign of [-1, 1]) {
-      const side = sign < 0 ? 'right' : 'left'
-      const exposed = .5 + .5 * sign * this.protectionSide
-      // Forearms shield the temples and jaw; elbows close over the ribs.
-      ball(`${side}Shoulder`, -1.70 - .20 * exposed, -sign * .80, -sign * .85, 48, 16)
-      hinge(`${side}UpperArm`, -.28, 26, 10)
-      hinge(`${side}Forearm`, -2.35 + .10 * exposed, 28, 10)
-      ball(`${side}Hand`, -.12, 0, 0, 5, 2)
-      ball(`${side}Thigh`, -.48 - .15 * exposed, 0, sign * .10, 34, 15)
-      hinge(`${side}Shin`, 1.05 + .2 * exposed, 30, 13)
-      ball(`${side}Ankle`, .06, 0, 0, 6, 3)
-      hinge(`${side}Foot`, -.12, 8, 3)
     }
   }
 
@@ -1217,34 +1050,6 @@ export class Ragdoll {
     this.onImpact(point, normal, speed)
   }
 
-  private enforceJointLimits(dt: number) {
-    for (const { parent, child, limits, inertia } of this.angularJoints) {
-      this.q1.copy(parent.body.rotation())
-      this.inverseRotation.copy(this.q1).invert()
-      this.q2.copy(child.body.rotation()).premultiply(this.inverseRotation).normalize()
-      if (this.q2.w < 0) this.q2.set(-this.q2.x, -this.q2.y, -this.q2.z, -this.q2.w)
-      const sine = Math.hypot(this.q2.x, this.q2.y, this.q2.z)
-      const scale = sine > 1e-6 ? 2 * Math.atan2(sine, this.q2.w) / sine : 2
-      this.rotation.set(this.q2.x, this.q2.y, this.q2.z).multiplyScalar(scale)
-      if (Math.abs(this.rotation.x) <= limits[0] && Math.abs(this.rotation.y) <= limits[1]
-        && Math.abs(this.rotation.z) <= limits[2]) continue
-      this.velocity.copy(child.body.angvel()).sub(this.position.copy(parent.body.angvel()))
-        .applyQuaternion(this.inverseRotation)
-      for (let axis = 0; axis < 3; axis++) {
-        const angle = this.rotation.getComponent(axis)
-        const excess = angle - THREE.MathUtils.clamp(angle, -limits[axis], limits[axis])
-        const spring = excess ? 90 : 0
-        const damping = 2 * Math.sqrt(spring * inertia)
-        const force = (-spring * excess - damping * this.velocity.getComponent(axis))
-          / (1 + damping * dt / inertia + spring * dt * dt / inertia)
-        this.torque.setComponent(axis, THREE.MathUtils.clamp(force, -45, 45))
-      }
-      this.torque.applyQuaternion(this.q1)
-      child.body.addTorque(this.torque, true)
-      parent.body.addTorque(this.torque.multiplyScalar(-1), true)
-    }
-  }
-
   step(dt: number, onContact?: ContactHandler, contactFilter?: (collider: RAPIER.Collider) => boolean) {
     this.breakingFlight = false
     this.impactTime += dt
@@ -1252,19 +1057,17 @@ export class Ragdoll {
       previousPosition.copy(body.translation())
       previousRotation.copy(body.rotation())
       previousVelocity.copy(body.linvel())
-      body.resetTorques(false)
-      body.resetForces(false)
     })
     this.updatePose(dt, contactFilter)
     if (this.standing) {
       this.animateBodies()
       this.sweepForFlightDestruction(dt)
       // Get-up animation moves kinematic limbs too; catch thin scenery crossed between poses.
-      if (onContact && contactFilter) this.sweepForDestructiveContacts(dt, onContact, contactFilter)
+      if (onContact && contactFilter && (this.airborne || this.collisionProtected || this.recovery)) this.sweepForDestructiveContacts(dt, onContact, contactFilter)
       this.parts.forEach(({ body, targetPosition, previousVelocity }) => {
         previousVelocity.copy(targetPosition).sub(body.translation()).divideScalar(dt)
       })
-      if (!this.recovery && !this.collisionProtected && this.sweepForImpact(dt)) this.release()
+      if (!this.recovery && !this.collisionProtected && this.sweepForImpact(dt, onContact)) this.release()
       else {
         for (const { body, targetPosition, targetRotation } of this.parts.values()) {
           body.setNextKinematicTranslation(targetPosition)
@@ -1272,10 +1075,7 @@ export class Ragdoll {
         }
       }
     }
-    if (!this.standing) {
-      this.updateProtection(dt)
-      this.enforceJointLimits(dt)
-    }
+    this.fall?.update(dt, this.isGroundCollider)
     // Copies are always kinematic: cape contacts and attachment forces can never
     // feed back into the real body, even during a fall or a collision.
     for (const [id, proxy] of this.capeBodies) {
@@ -1303,8 +1103,9 @@ export class Ragdoll {
   }
 
   dispose() {
+    this.fall?.dispose()
     this.world.removeCharacterController(this.controller)
-    this.disposeAppearance()
+    this.appearance.dispose()
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
     for (const object of [...this.meshes, this.seat]) {

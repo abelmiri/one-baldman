@@ -1,3 +1,4 @@
+import { CapeFabric } from './FabricWear'
 import * as THREE from 'three'
 
 // Keep physics inexpensive; a separate smooth surface carries the tailoring.
@@ -6,6 +7,7 @@ const SUBDIVISIONS = 3
 export class CapeSurface {
   readonly geometry = new THREE.BufferGeometry()
   readonly material: THREE.MeshPhysicalMaterial
+  private fabric = new CapeFabric()
   private weave: THREE.DataTexture
   private samples: { indices: number[]; weights: number[] }[] = []
   private count: number
@@ -45,8 +47,10 @@ export class CapeSurface {
         const v = row / (this.count - 1)
         const index = column * this.count + row
         const envelope = THREE.MathUtils.smoothstep(v, .04, .3) * (.45 + .55 * v)
-        const fold = Math.cos(u * Math.PI * 8 + .28 * Math.sin(v * 3.7)) * .038
-        this.folds[index] = (fold - .052) * envelope
+        const gathered = u + .035 * Math.sin(v * 5 + u * 9) * (1 - v)
+        const fold = Math.cos(gathered * Math.PI * 8) * .044 + .014 * Math.cos(gathered * Math.PI * 16)
+        const cowl = Math.cos(47 * v + 5 * (2 * u - 1) ** 2) * Math.exp(-v * 5)
+        this.folds[index] = (fold - .081) * envelope + .037 * (cowl - 1) * Math.min(1, v * 20) * (1 - v)
         const ripplePhase = u * Math.PI * 6 - v * 7
         this.rippleSines[index] = Math.sin(ripplePhase) * .012 * v * envelope
         this.rippleCosines[index] = Math.cos(ripplePhase) * .012 * v * envelope
@@ -72,26 +76,30 @@ export class CapeSurface {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const grain = ((x * 73 + y * 151 + x * y * 13) % 31) / 31
-        const height = 110 + 14 * Math.sin(x * Math.PI / 2) * Math.cos(y * Math.PI / 2) + grain * 8
+        const height = 158 + 56 * Math.sin(x * Math.PI / 4) * Math.cos(y * Math.PI / 4) + grain * 34
         const index = (y * size + x) * 4
         threads.set([height, height, height, 255], index)
       }
     }
     this.weave = new THREE.DataTexture(threads, size, size)
     this.weave.wrapS = this.weave.wrapT = THREE.RepeatWrapping
-    this.weave.repeat.set(18, 24)
+    this.weave.repeat.set(12, 16)
     this.weave.magFilter = THREE.LinearFilter
     this.weave.minFilter = THREE.LinearMipmapLinearFilter
     this.weave.generateMipmaps = true
     this.weave.needsUpdate = true
     this.material = new THREE.MeshPhysicalMaterial({
-      color: '#d52e3e', side: THREE.DoubleSide, vertexColors: true,
-      roughness: .94, metalness: 0, sheen: 1, sheenColor: '#df5550', sheenRoughness: .9,
-      bumpMap: this.weave, bumpScale: .003,
+      map: this.fabric.map, alphaTest: .5,
+      color: '#dc3646', side: THREE.DoubleSide, vertexColors: true,
+      roughness: .78, metalness: 0, sheen: 1, sheenColor: '#df5550', sheenRoughness: .69,
+      bumpMap: this.weave, bumpScale: .012,
     })
+    this.setWear(0)
   }
 
-  update(previous: Float32Array, current: Float32Array, alpha: number, time: number) {
+  setWear(stage: number) { this.fabric.setWear(stage) }
+
+  update(previous: Float32Array, current: Float32Array, alpha: number, time: number, wind = 0) {
     const attribute = this.geometry.getAttribute('position') as THREE.BufferAttribute
     const positions = attribute.array as Float32Array
     const particleCount = Math.sqrt(current.length / 3)
@@ -128,7 +136,8 @@ export class CapeSurface {
     }
     this.updateNormals(positions)
     const normals = this.geometry.getAttribute('normal')
-    const rippleSin = Math.sin(time * 1.65), rippleCos = Math.cos(time * 1.65)
+    const flutter = 1 + Math.min(1.7, wind / 17)
+    const rippleSin = flutter * Math.sin(time * 1.65), rippleCos = flutter * Math.cos(time * 1.65)
     for (let column = 0; column < this.columnCount; column++) {
       for (let row = 1; row < this.count; row++) {
         const index = column * this.count + row
@@ -174,5 +183,6 @@ export class CapeSurface {
     this.geometry.dispose()
     this.material.dispose()
     this.weave.dispose()
+    this.fabric.map.dispose()
   }
 }

@@ -134,21 +134,21 @@ export class City {
   }
 
   private put(shape: Shape, color: string, x: number, y: number, z: number,
-    sx: number, sy: number, sz: number, rotation = 0, surface: CitySurface | null = null, cameraWall = false) {
+    sx: number, sy: number, sz: number, rotation = 0, surface: CitySurface | null = null, cameraWall = false, structural = true) {
     const matrix = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
       new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rotation), new THREE.Vector3(sx, sy, sz))
     matrix.premultiply(this.transform)
     if (!this.batches.has(shape)) this.batches.set(shape, [])
     const buildingOwner = cameraWall && this.structureOwner?.kind === 'building' ? this.structureOwner : undefined
     const instance = { matrix, color: new THREE.Color(color), surface, geometry: this.geometries[shape],
-      buildingOwner }
+      buildingOwner, structural }
     this.batches.get(shape)!.push(instance)
     if (this.structureOwner?.kind !== 'tree' && [C.grass, C.lawn, C.hedge, C.leaf, C.lime, '#6d7b3b'].includes(color)) {
       instance.geometry.computeBoundingBox()
       this.destruction.registerVegetation(instance.geometry.boundingBox!.clone().applyMatrix4(matrix))
     }
     // Ground paths stay in the static city even when the structure above is cut.
-    if (this.structureOwner && y + sy / 2 > .3) this.structureOwner.parts.push(instance)
+    if (this.structureOwner && (y + sy / 2 > .3 || ['rock', 'pebble', 'prop'].includes(this.structureOwner.kind))) this.structureOwner.parts.push(instance)
   }
 
   private structure(kind: Destructible['kind'], build: () => void) {
@@ -214,10 +214,11 @@ export class City {
     const center = new THREE.Vector3(x, y, z).applyMatrix4(this.transform)
     const rotation = new THREE.Quaternion()
     this.transform.decompose(new THREE.Vector3(), rotation, new THREE.Vector3())
-    const half = new THREE.Vector3(w / 2, h / 2, d / 2).multiplyScalar(CITY_SCALE)
+    const half = new THREE.Vector3(w, h, d).multiplyScalar(geometry === 'sphere' ? CITY_SCALE : CITY_SCALE / 2)
     let shape: RAPIER.Shape = new RAPIER.Cuboid(half.x, half.y, half.z)
-    if (geometry !== 'box') {
-      // Build the collider from the same vertices and scale as the visible roof.
+    if (geometry === 'sphere') shape = new RAPIER.Ball(w * CITY_SCALE)
+    else if (geometry !== 'box') {
+      // Match the transformed vertices of the visible rock, roof or fixture.
       const source = this.geometries[geometry].getAttribute('position')
       const vertices = new Float32Array(source.count * 3)
       const bounds = new THREE.Box3()
@@ -304,8 +305,11 @@ export class City {
     for (let i = 0; i < 320; i++) {
       const p = coast.getPointAt(i / 320)
       const size = 1 + this.rand() * 1.5
-      this.put('rock', ['#a5a69a', '#bab6a3', '#8e968c'][i % 3], p.x, -1.1 + this.rand() * .4, p.z,
-        size * 1.4, size, size, this.rand() * 6)
+      const y = -1.1 + this.rand() * .4, angle = this.rand() * 6
+      if (y + size > .04) this.structure('rock', () => this.at(p.x, p.z, angle, () => {
+        this.put('rock', ['#a5a69a', '#bab6a3', '#8e968c'][i % 3], 0, y, 0, size * 1.4, size, size)
+        this.obstacle(0, y, 0, size * 1.4, size, size, false, 'rock')
+      }))
       if (i % 3 === 0) {
         const inland = p.clone().multiplyScalar(.945)
         if (inland.x < 90 || inland.z < 90 || Math.abs(inland.x - inland.z) > 10) this.tree(inland.x, inland.z, .65 + this.rand() * .3)
@@ -324,7 +328,10 @@ export class City {
       const side = i % 4, along = (this.rand() * 2 - 1) * (SHORE_HALF - SHORE_RADIUS), outer = SHORE_HALF - 8 + this.rand() * 4
       const x = side < 2 ? along : (side === 2 ? -outer : outer)
       const z = side < 2 ? (side === 0 ? -outer : outer) : along
-      this.put('sphere', i % 4 ? C.lime : '#e4cc78', x, .12, z, .18, .18, .18)
+      this.structure('pebble', () => {
+        this.put('sphere', ['#a8a397', '#c4b998', '#847e6f'][i % 3], x, .12, z, .18, .18, .18)
+        this.obstacle(x, .12, z, .18, .18, .18, false, 'sphere')
+      })
     }
   }
 
@@ -406,20 +413,21 @@ export class City {
   }
 
   private bench(x: number, z: number, angle = 0) {
-    this.at(x, z, angle, () => {
+    this.structure('prop', () => this.at(x, z, angle, () => {
       for (const dx of [-.85, .85]) this.box(C.metal, dx, .38, 0, .12, .8, .75)
       for (let i = 0; i < 4; i++) this.box('#aa7951', 0, .78, -.3 + i * .2, 2.3, .12, .15)
       for (let i = 0; i < 3; i++) this.box('#b48a60', 0, 1.1 + i * .2, -.38, 2.3, .15, .1)
-      this.obstacle(0, .7, 0, 2.3, 1.4, .9)
-    })
+      this.obstacle(0, .43, 0, 2.3, .86, .8)
+      this.obstacle(0, 1.2, -.38, 2.3, .76, .12)
+    }))
   }
 
   private window(x: number, y: number, z: number, w = 1, h = 1.6) {
-    this.put('box', C.trim, x, y, z, w + .24, h + .24, .16, 0, null, true)
-    this.put('box', C.glass, x, y, z + .09, w, h, .08, 0, null, true)
-    this.put('box', '#a6bbba', x - w * .16, y + h * .07, z + .14, .08, h * .78, .025, 0, null, true)
-    this.put('box', C.trim, x, y, z + .15, w + .04, .07, .04, 0, null, true)
-    this.put('box', C.trim, x, y - h / 2 - .08, z + .15, w + .4, .16, .35, 0, null, true)
+    this.put('box', C.trim, x, y, z, w + .24, h + .24, .16, 0, null, true, false)
+    this.put('box', C.glass, x, y, z + .09, w, h, .08, 0, null, true, false)
+    this.put('box', '#a6bbba', x - w * .16, y + h * .07, z + .14, .08, h * .78, .025, 0, null, true, false)
+    this.put('box', C.trim, x, y, z + .15, w + .04, .07, .04, 0, null, true, false)
+    this.put('box', C.trim, x, y - h / 2 - .08, z + .15, w + .4, .16, .35, 0, null, true, false)
   }
 
   private building(x: number, z: number, w: number, d: number, floors: number, color: string, shops = false) {
@@ -632,7 +640,10 @@ export class City {
     const points = pond.getPoints(50)
     for (let i = 0; i < points.length; i += 2) {
       const p = points[i]
-      this.put('rock', '#b7b89a', p.x, .22, -p.y - 3, .6, .35, .55)
+      this.structure('rock', () => {
+        this.put('rock', '#b7b89a', p.x, .22, -p.y - 3, .6, .35, .55)
+        this.obstacle(p.x, .22, -p.y - 3, .6, .35, .55, false, 'rock')
+      })
     }
     this.obstacle(-26, .05, -1, 7.5, .5, 9)
     this.obstacle(-20, .05, -5, 5, .5, 4)
@@ -652,6 +663,10 @@ export class City {
     this.bench(-18, -20)
     this.bench(-3, -12, Math.PI / 2)
     this.bench(-17, 3, Math.PI)
+    for (const side of [-1, 1]) {
+      this.bench(1 + side * 2.45, 3.4, -side * Math.PI / 2)
+      this.bin(1 + side * 2.45, 1.65)
+    }
     this.flowers(-18, 6, 10)
     this.flowers(6, -8, 8)
     this.building(-65, -10, 17, 13, 3, '#82a4a8')
@@ -792,14 +807,39 @@ export class City {
       this.nightLights.push(light)
     }
     for (const [x, z] of [[-47, -36], [12, 10], [56, 10], [-47, 52]]) {
-      this.put('cylinder', C.metal, x, 1.8, z, .06, 3.6, .06)
-      this.box('#335e58', x, 3.15, z, 2.6, .65, .1)
-      this.box(C.white, x, 3.15, z + .06, 1.8, .09, .02)
+      this.structure('prop', () => {
+        this.put('cylinder', C.metal, x, 1.8, z, .06, 3.6, .06)
+        this.box('#335e58', x, 3.15, z, 2.6, .65, .1)
+        this.box(C.white, x, 3.15, z + .06, 1.8, .09, .02)
+        this.obstacle(x, 1.8, z, .12, 3.6, .12)
+        this.obstacle(x, 3.15, z, 2.6, .65, .1)
+      })
     }
-    for (const x of [-35, 24, 68]) {
-      this.put('cylinder', '#52695d', x, .55, 7, .35, 1.1, .35)
-      this.put('cylinder', C.metal, x, 1.13, 7, .39, .12, .39)
+    for (const x of [-35, 24, 68]) this.bin(x, 7)
+    for (const side of [-1, 1]) {
+      for (let i = -7; i <= 7; i++) {
+        const along = i * 11
+        this.bin(along, side * 125)
+        this.bin(side * 125, along)
+        for (const dx of [-1.4, 1.4]) {
+          this.structure('prop', () => this.at(along + dx, side * 124.5, 0, () => {
+            this.put('cylinder', C.metal, 0, .37, 0, .105, .74, .105)
+            this.put('cylinder', '#ffd46d', 0, .62, 0, .11, .13, .11)
+            this.obstacle(0, .37, 0, .21, .74, .21)
+          }))
+        }
+      }
     }
+  }
+
+  private bin(x: number, z: number) {
+    this.structure('prop', () => {
+      this.put('cylinder', '#35645c', x, .44, z, .3, .88, .3)
+      this.put('cylinder', C.metal, x, .91, z, .34, .1, .34)
+      this.put('cylinder', '#e6ae58', x, .73, z, .305, .07, .305)
+      this.box(C.metal, x, .99, z, .22, .08, .08)
+      this.obstacle(x, .5, z, .31, 1, .31, false, 'cylinder')
+    })
   }
 
   private coastalDistricts() {
@@ -840,6 +880,7 @@ export class City {
     for (const x of [-23, -8, 7, 22, 37, 52, 67, 82]) {
       this.tree(x, 108, .9, true)
       this.bench(x + 3, 104)
+      this.bin(x + 5, 104)
       this.flowers(x, 96, 7)
     }
     for (const x of [-78, -63]) this.house(x, 101, '#e1c4a4', '#a96350', 0, 8)

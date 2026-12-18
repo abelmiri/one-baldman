@@ -70,7 +70,8 @@ async page => {
             await settle(d); world.step();
             const contactHit = world.castRay(new R.Ray({ x: 9, y: 2, z: -5 }, { x: 0, y: 0, z: 1 }), 10, true);
             assert(contactHit && contactHit.timeOfImpact > 3.5, 'prioritized contact did not damage its point');
-            assert(!world.castRay(new R.Ray({ x: 11.5, y: 2, z: -5 }, { x: 0, y: 0, z: 1 }), 10, true), 'preempting a laser job lost its independent melt');
+            const melt = world.castRay(new R.Ray({ x: 11.5, y: 2, z: -5 }, { x: 0, y: 0, z: 1 }), 10, true);
+            assert(Math.abs(melt?.timeOfImpact - 3.62) < .01, 'preempted melt did not carve just the first .62 m of wall');
           }
         } finally { d.dispose(); world.free() }
       }

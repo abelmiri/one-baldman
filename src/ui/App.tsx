@@ -7,7 +7,7 @@ import PauseMenu from './PauseMenu'
 import StartScreen from './StartScreen'
 
 const initial: Settings = {
-  mode: 'cape', wind: 2, windDirection: 90, gravity: 9.8, stiffness: 32,
+  mode: 'cape', wind: 15, windDirection: 218, gravity: 9.8, stiffness: 32,
   playing: true, standing: true, gait: 'walk', sitting: false,
 }
 const pausedSettings: Settings = { ...initial, playing: false }

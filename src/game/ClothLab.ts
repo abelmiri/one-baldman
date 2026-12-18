@@ -1,3 +1,5 @@
+import { breaksOnContact } from './destruction/LaserDestruction'
+import { HARD_IMPACT, ImpactTime } from './ImpactTime'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import RAPIER from '@dimforge/rapier3d'
@@ -8,7 +10,8 @@ import { HeatVision } from './effects/HeatVision'
 import { CapeSurface } from './hero/CapeSurface'
 import { CapeMotion } from './hero/CapeMotion'
 import { ImpactDust } from './effects/ImpactDust'
-import { WindEffect } from './effects/WindEffect'
+import { ImpactFlash } from './effects/ImpactFlash'
+import { WindEffect, windAt } from './effects/WindEffect'
 import { BlowEffect, BLOW_RANGE } from './effects/BlowEffect'
 import { GameAudio } from './GameAudio'
 import { LaserCharge } from './LaserCharge'
@@ -133,6 +136,10 @@ export class ClothLab {
   private impactDestructionRecovery = false
   private destructionContacts: { collider: RAPIER.Collider; point: THREE.Vector3; normal: THREE.Vector3; speed: number }[] = []
   private flightContacts: { collider: RAPIER.Collider; from: THREE.Vector3; to: THREE.Vector3; normal: THREE.Vector3 }[] = []
+  private impactFlash: ImpactFlash
+  private suitWear = 0
+  private lastWearTime = -Infinity
+  private impactTime = new ImpactTime()
   private impactShake = new ImpactShake()
   private flightFrom = new THREE.Vector3()
   private flightTo = new THREE.Vector3()
@@ -206,6 +213,7 @@ export class ClothLab {
     this.impactDust = new ImpactDust(this.scene)
     this.city = new City(this.scene, this.renderer.capabilities.getMaxAnisotropy(), this.invalidate, this.onDebris)
     this.heatVision = new HeatVision(this.scene)
+    this.impactFlash = new ImpactFlash(this.scene)
     this.windEffect = new WindEffect(this.scene)
     this.blowEffect = new BlowEffect(this.scene)
 
@@ -247,6 +255,11 @@ export class ClothLab {
   }
 
   reset() {
+    this.impactTime.reset()
+    this.impactFlash.update(1, 1, this.camera.aspect)
+    this.suitWear = 0
+    this.lastWearTime = -Infinity
+    this.blowCooldown = 0
     this.impactShake.clear()
     this.flightContacts.length = 0
     this.impactDestruction = false
@@ -382,10 +395,11 @@ export class ClothLab {
       this.impactDestructionRecovery = false
       this.impactDestructionUntil = this.elapsed + 3
     }
-    this.capeMotion?.beforeStep(STEP, this.settings.wind, this.settings.windDirection, this.elapsed, this.ragdoll.forwardGroundSpeed)
+    const air = windAt(this.settings.wind, this.elapsed)
+    this.capeMotion?.beforeStep(STEP, air, this.settings.windDirection, this.elapsed, this.ragdoll.forwardGroundSpeed)
     this.cloth.resetForces(true)
     if (this.settings.wind > 0 && !this.capeMotion) {
-      const wind = this.settings.wind / 3
+      const wind = air / 3
       const angle = this.settings.windDirection * Math.PI / 180
       const force = wind * 0.08 * Math.sin(this.elapsed * 2.8)
       this.cloth.addForce(vector(Math.cos(angle) * force, 0, Math.sin(angle) * force), true)
@@ -406,7 +420,7 @@ export class ClothLab {
     if (!this.cloth || !this.clothMesh) return
     if (this.capeSurface) {
       const time = Math.max(0, this.elapsed - STEP + alpha * STEP)
-      this.capeSurface.update(this.previousClothPositions, this.clothPositions, alpha, time)
+      this.capeSurface.update(this.previousClothPositions, this.clothPositions, alpha, time, windAt(this.settings.wind, time))
       return
     }
     const attribute = this.clothMesh.geometry.getAttribute('position') as THREE.BufferAttribute
@@ -427,12 +441,14 @@ export class ClothLab {
     if (!this.previousTime) this.previousTime = time
     const frameDelta = (time - this.previousTime) / 1000
     const delta = Math.min(frameDelta, 0.05)
+    const scale = this.settings.playing ? this.impactTime.advance(frameDelta) : 0
+    const gameDelta = delta * scale
     this.previousTime = time
     if (this.settings.playing) {
       // Meter the time the previous beam was visible, even on a slow frame.
-      this.laserCharge.update(frameDelta, this.heatVision.group.visible)
+      this.laserCharge.update(frameDelta * scale, this.heatVision.group.visible)
       // Bound catch-up work so a slow frame cannot start a growing physics backlog.
-      this.accumulator = Math.min(this.accumulator + delta, STEP * MAX_STEPS_PER_FRAME)
+      this.accumulator = Math.min(this.accumulator + gameDelta, STEP * MAX_STEPS_PER_FRAME)
       let steps = 0
       // Timestamp rounding must not drop a whole tick at 30/60/120 Hz,
       // especially when the accumulator reaches the catch-up ceiling.
@@ -445,7 +461,7 @@ export class ClothLab {
       this.ragdoll?.sync(this.accumulator / STEP)
       this.city.update(Math.max(0, this.elapsed - STEP + this.accumulator))
       this.ragdoll?.renderFocus(this.focus)
-      this.city.destruction.updateDebris(delta, this.ragdoll ? this.focus : undefined)
+      this.city.destruction.updateDebris(gameDelta, this.ragdoll ? this.focus : undefined)
       this.adaptResolution(frameDelta, delta)
     } else {
       this.ragdoll?.renderFocus(this.focus)
@@ -481,18 +497,19 @@ export class ClothLab {
     this.keepCameraAboveGround()
     this.impactDust.render(this.camera)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
-    this.windEffect.update(Math.max(0, this.elapsed - STEP + this.accumulator), this.focus,
-      this.settings.wind, this.settings.windDirection, this.cameraView === 'player')
+    const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)
+    this.windEffect.update(windTime, this.focus,
+      windAt(this.settings.wind, windTime), this.settings.windDirection, this.cameraView === 'player')
     const head = this.ragdoll?.parts.get('head')?.mesh
-    this.heatVision.update(this.settings.playing ? delta : 0, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
+    this.heatVision.update(gameDelta, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
     const blowing = this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
       && (this.keys.has('KeyG') || this.touchBlow)
     if (blowing && head) {
       this.camera.getWorldDirection(this.blowDirection).normalize()
       this.blowOrigin.set(0, -.045, .18)
       head.localToWorld(this.blowOrigin)
-      this.blowEffect.update(delta, true, this.blowOrigin, this.blowDirection)
-      this.blowCooldown -= delta
+      this.blowEffect.update(gameDelta, true, this.blowOrigin, this.blowDirection)
+      this.blowCooldown -= gameDelta
       if (this.blowCooldown <= 0) {
         this.city.destruction.blow(this.blowOrigin, this.blowDirection, BLOW_RANGE, 80)
         this.blowCooldown = .18
@@ -507,6 +524,7 @@ export class ClothLab {
     if (this.settings.playing || this.renderDirty) {
       if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0)
       else this.impactShake.clear()
+      this.impactFlash.update(this.cameraView === 'player' ? this.impactTime.scale : 1, this.impactTime.phase, this.camera.aspect)
       try { this.renderer.render(this.scene, this.camera) }
       finally { this.impactShake.restore(this.camera) }
       this.renderDirty = false
@@ -526,7 +544,22 @@ export class ClothLab {
     this.audio.impact(point, speed, this.camera.position, this.cameraRight, debris)
   }
 
+  private reactToImpact(speed: number) {
+    if (!this.ragdoll || this.ragdoll.isRecovering) return
+    if (this.impactTime.hit(speed)) this.impactShake.hit(speed)
+    // Count one crash across all limb contacts, including a flight through a wall.
+    if (speed < 8 || this.elapsed - this.lastWearTime < .38 || this.suitWear >= 100) return
+    this.lastWearTime = this.elapsed
+    const previous = Math.ceil(this.suitWear / 20)
+    this.suitWear = Math.min(100, this.suitWear + Math.min(20, 5 + speed * .42))
+    const stage = Math.ceil(this.suitWear / 20)
+    if (stage === previous) return
+    this.ragdoll.appearance.setWear(stage)
+    this.capeSurface?.setWear(stage)
+  }
+
   private onImpact = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
+    this.reactToImpact(speed)
     this.impactDust.burst(point, normal, speed)
     this.playImpact(point, speed)
   }
@@ -702,16 +735,32 @@ export class ClothLab {
 
   private recordDestructiveContact = (collider: RAPIER.Collider, point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
     const owner = this.city.destruction.ownerOf(collider)
-    if (owner?.kind === 'building' && (!this.impactDestruction || !this.settings.standing || this.ragdoll?.isReleased || this.ragdoll?.isBreakingFlight)) return
-    if (owner?.kind !== 'building' && speed * 3.6 <= 50) return
-    if (!owner || this.destructionContacts.some(contact => this.city.destruction.ownerOf(contact.collider) === owner
-      && contact.point.distanceToSquared(point) < .25)) return
+    if (!owner || !this.settings.standing) return
+    if (owner.kind === 'building') {
+      if (this.ragdoll?.isBreakingFlight) return
+      const clearing = this.impactDestruction && !this.ragdoll?.isReleased
+      if (!clearing && speed < HARD_IMPACT) return
+    } else if (owner.damaged || !breaksOnContact(owner, speed)) return
+    this.reactToImpact(speed)
+    // Keep the strongest limb on each contact patch. Never edit the Rapier
+    // world from inside a query or contact callback.
+    const existing = this.destructionContacts.find(contact => this.city.destruction.ownerOf(contact.collider) === owner
+      && (speed >= HARD_IMPACT || contact.point.distanceToSquared(point) < .25))
+    if (existing) {
+      if (speed > existing.speed) {
+        existing.point.copy(point)
+        existing.normal.copy(normal)
+        existing.collider = collider
+        existing.speed = speed
+      }
+      return
+    }
     this.destructionContacts.push({ collider, point: new THREE.Vector3().copy(point), normal: new THREE.Vector3().copy(normal), speed })
   }
 
   private canBreakPropWithoutFalling = (collider: RAPIER.Collider, speed: number) => {
     const owner = this.city.destruction.ownerOf(collider)
-    return (owner?.kind === 'tree' || owner?.kind === 'car') && speed * 3.6 > 50
+    return !!owner && breaksOnContact(owner, speed)
   }
 
   private isDestructibleCollider = (collider: RAPIER.Collider) => {
@@ -725,7 +774,7 @@ export class ClothLab {
 
   private recordFlightContact = (collider: RAPIER.Collider, from: THREE.Vector3Like, to: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
     this.flightContacts.push({ collider, from: new THREE.Vector3().copy(from), to: new THREE.Vector3().copy(to), normal: new THREE.Vector3().copy(normal) })
-    this.impactShake.hit(speed)
+    this.reactToImpact(speed)
   }
 
   focusGame() { this.renderer.domElement.focus({ preventScroll: true }) }
@@ -870,6 +919,7 @@ export class ClothLab {
     this.heatVision.dispose()
     this.blowEffect.dispose()
     this.impactDust.dispose()
+    this.impactFlash.dispose()
     this.windEffect.dispose()
     this.audio.dispose()
     this.ragdoll?.dispose()

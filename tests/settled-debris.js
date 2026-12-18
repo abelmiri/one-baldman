@@ -8,14 +8,16 @@ async page => {
     const { LaserDestruction } = await import('/src/game/destruction/LaserDestruction.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const results = {};
+    // One thin panel, smaller than the automatic 3 m collapse split. Both
+    // surface heating and a direct through-cut can pierce this thickness.
     for (const worker of [false, true]) {
       const world = new R.World({ x: 0, y: -9.81, z: 0 });
       const root = new T.Group(), system = new LaserDestruction(root);
-      const owner = system.create('building'), geometry = new T.BoxGeometry(4, 4, 4);
+      const owner = system.create('building'), geometry = new T.BoxGeometry(2.9, 2.9, .4);
       owner.parts.push({ geometry, matrix: new T.Matrix4().makeTranslation(0, 7, 0), color: new T.Color('brown') });
       system.reset(world);
       world.createCollider(R.ColliderDesc.cuboid(50, .1, 50).setTranslation(0, -.1, 0));
-      const original = world.createCollider(R.ColliderDesc.cuboid(2, 2, 2).setTranslation(0, 7, 0));
+      const original = world.createCollider(R.ColliderDesc.cuboid(1.45, 1.45, .2).setTranslation(0, 7, 0));
       system.register(owner, original);
       try {
         system.cut(original, new T.Vector3(-1, 7, -2), new T.Vector3(0, 0, 1));
@@ -56,7 +58,7 @@ async page => {
         const collider = system.chunks.find(chunk => chunk.colliders.length).colliders[0];
         const shots = [];
         for (let x = -2.2; x <= 2.2; x += .24) shots.push({ collider,
-          point: new T.Vector3(x, 0, -3).applyQuaternion(rotation).add(position), direction, eye: -1 });
+          point: new T.Vector3(x, 0, -.2).applyQuaternion(rotation).add(position), direction, eye: -1 });
         if (worker) {
           for (const shot of shots) system.ignite(collider, shot.point, direction, direction.clone().negate());
           const deadline = performance.now() + 15000;
