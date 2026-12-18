@@ -1,4 +1,4 @@
-import { fractureMaterial, isBox, propPieces, type Damage } from './Fracture'
+import { FLIGHT_RADIUS, impactRadius, fractureMaterial, isBox, propPieces, type Damage } from './Fracture'
 import { pressureWave } from './PressureWave'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -192,7 +192,7 @@ export class LaserDestruction {
       return
     }
     const energy = Math.min(1, (speed / 55) ** 2)
-    this.punch(target, point, inward, normal, 'impact', speed, .53 + energy * .93, .65 + energy * 1.8)
+    this.punch(target, point, inward, normal, 'impact', speed, impactRadius(speed), .65 + energy * 1.8)
   }
 
   private punch(target: Destructible | Chunk, point: THREE.Vector3, direction: THREE.Vector3, normal: THREE.Vector3,
@@ -240,17 +240,17 @@ export class LaserDestruction {
     if (last && !this.carveJob?.burns.includes(last) && last.direction.dot(direction) > .9999) {
       const along = from.clone().sub(last.point).dot(last.direction)
       if (along >= 0 && along <= last.depth! && along < 12 && from.distanceToSquared(last.point) - along ** 2 < .01) {
-        last.depth = Math.max(last.depth!, along + distance + 1.2)
+        last.depth = Math.max(last.depth!, along + distance + FLIGHT_RADIUS)
         return
       }
     }
     this.punch(target, from, direction, normal.lengthSq() ? normal : direction.clone().negate(),
-      'flight', 0, 1.2, distance + 1.2)
+      'flight', 0, FLIGHT_RADIUS, distance + FLIGHT_RADIUS)
   }
 
   continueFlightPath(from: THREE.Vector3, to: THREE.Vector3) {
-    this.flightBounds.min.copy(from).min(to).addScalar(-1.2)
-    this.flightBounds.max.copy(from).max(to).addScalar(1.2)
+    this.flightBounds.min.copy(from).min(to).addScalar(-FLIGHT_RADIUS)
+    this.flightBounds.max.copy(from).max(to).addScalar(FLIGHT_RADIUS)
     for (const [owner, bounds] of this.flightTargets) {
       if (!this.flightBounds.intersectsBox(bounds)) { this.flightTargets.delete(owner); continue }
       const collider = !owner.damaged ? owner.colliders[0] : this.chunks.find(chunk => chunk.owner === owner && chunk.colliders.length)?.colliders[0]

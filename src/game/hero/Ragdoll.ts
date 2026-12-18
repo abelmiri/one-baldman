@@ -1051,6 +1051,7 @@ export class Ragdoll {
   }
 
   step(dt: number, onContact?: ContactHandler, contactFilter?: (collider: RAPIER.Collider) => boolean) {
+    this.appearance.animateFace(dt, this.animation.blowWeight)
     this.breakingFlight = false
     this.impactTime += dt
     this.parts.forEach(({ body, previousPosition, previousRotation, previousVelocity }) => {

@@ -69,6 +69,7 @@ async page => {
           undefined, undefined, undefined, undefined, collider => fast.d.ownerOf(collider) === fast.owner);
         const blocked = ray(0);
         assert(!blocked, `flight corridor blocked: ${JSON.stringify({ toi: blocked?.timeOfImpact, moving: !!blocked?.collider.parent(), paths: fast.paths, chunks: fast.d.chunks.length })}`);
+        assert(!ray(-2.35) && !ray(2.35), 'flight corridor narrower than twice the old diameter');
         assert(ray(3), 'flight strike removed the whole building');
         const camera = new T.PerspectiveCamera(); camera.position.set(2, 4, -10);
         const position = camera.position.clone(), rotation = camera.quaternion.clone();

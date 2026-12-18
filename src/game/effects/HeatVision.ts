@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
+import { eyeOrigin } from '../hero/Portrait'
 import type { LaserDestruction } from '../destruction/LaserDestruction'
 
 const RANGE = 250
@@ -105,7 +106,7 @@ export class HeatVision {
     const ignitions: BeamImpact[] = []
     for (let i = 0; i < 2; i++) {
       const first = this.firstImpacts[i]
-      head.localToWorld(this.eyePosition.set(i === 0 ? -.070 : .070, .025, .191))
+      head.localToWorld(this.eyePosition.set(i === 0 ? -eyeOrigin.x : eyeOrigin.x, eyeOrigin.y, eyeOrigin.z))
       // Keep a shot at its first contact until the player changes aim or
       // releases it. A melted section cannot suddenly expose a second target.
       this.direction.copy(first?.point ?? this.aim).sub(this.eyePosition)
@@ -159,7 +160,7 @@ export class HeatVision {
 
   private positionBeam(i: number, head: THREE.Object3D) {
     const eye = this.eyes[i].position
-    head.localToWorld(eye.set(i === 0 ? -.070 : .070, .025, .191))
+    head.localToWorld(eye.set(i === 0 ? -eyeOrigin.x : eyeOrigin.x, eyeOrigin.y, eyeOrigin.z))
     const end = this.impacts[i].position
     const beam = this.beams[i]
     beam.position.lerpVectors(eye, end, .5)

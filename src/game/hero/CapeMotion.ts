@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CapePattern } from './CapePattern'
 import RAPIER from '@dimforge/rapier3d'
 
 const MAX_STRETCH = 1.035
@@ -24,42 +25,75 @@ export class CapeMotion {
   private relativeAir = new THREE.Vector3()
   private edges: { a: number; b: number; length: number }[] = []
   private attachments: { particle: number; body: RAPIER.RigidBody; anchor: THREE.Vector3 }[] = []
-  private columnLengths: Float32Array
   private original: Float32Array
   private dampedVelocities: Float32Array
+  private count: number
+  private warpLength: Float32Array
 
-  constructor(private cloth: RAPIER.SoftBody, private carrier: RAPIER.RigidBody, private count: number) {
-    this.original = new Float32Array(cloth.particlePositions())
-    this.dampedVelocities = new Float32Array(count * count * 3)
-    this.columnLengths = new Float32Array(count * count)
+  constructor(private cloth: RAPIER.SoftBody, private carrier: RAPIER.RigidBody, private pattern: CapePattern) {
+    this.count = pattern.count
+    this.original = new Float32Array(pattern.rest.length)
+    this.dampedVelocities = new Float32Array(pattern.rest.length)
+    this.warpLength = new Float32Array(pattern.count ** 2)
+    for (let i = 1; i < pattern.ids.length; i++) {
+      this.warpLength[pattern.ids[i]] = this.position.fromArray(pattern.rest, i * 3)
+        .distanceTo(this.velocity.fromArray(pattern.rest, (i - 1) * 3)) * MAX_STRETCH
+    }
+    this.readEdges()
+    const rest = cloth.particlePositions()
     for (let i = 0; i < cloth.numAttachments(); i++) {
       const particle = cloth.attachmentParticle(i)
       const body = cloth.attachmentBody(i)
-      const anchor = new THREE.Vector3().fromArray(this.original, particle * 3)
+      const anchor = new THREE.Vector3().fromArray(rest, particle * 3)
         .sub(body.translation()).applyQuaternion(this.carrierRotation.copy(body.rotation()).invert())
       this.attachments.push({ particle, body, anchor })
     }
+  }
+
+  private readEdges() {
+    this.edges.length = 0
+    const cloth = this.cloth
     const edges = cloth.edges()
     for (let i = 0; i < edges.length / 2; i++) {
       if (cloth.isEdgeBend(i)) continue
       this.edges.push({ a: edges[i * 2], b: edges[i * 2 + 1], length: cloth.edgeRestLength(i) * MAX_STRETCH })
     }
-    for (let column = 0; column < count; column++) {
-      for (let row = 1; row < count; row++) {
-        const i = column * count + row
-        this.columnLengths[i] = this.position.fromArray(this.original, i * 3)
-          .distanceTo(this.velocity.fromArray(this.original, (i - 1) * 3)) * MAX_STRETCH
-      }
-    }
   }
 
-  replaceCloth(cloth: RAPIER.SoftBody) {
+  // Evaluate strain once per damaging impact, before the stretch limiter
+  // projects the cloth. Prefer loaded warp threads near the impact point.
+  tearOrigin(strike: number) {
+    const positions = this.cloth.particlePositions()
+    const n = this.count - 1
+    const target = THREE.MathUtils.clamp(strike, 0, 1) * n
+    let best = -Infinity, origin = target
+    for (const { a, b, length } of this.edges) {
+      const first = this.pattern.ids[a], second = this.pattern.ids[b]
+      if (Math.abs(first - second) !== 1 || Math.min(first, second) % this.count < 2) continue
+      const column = Math.floor(first / this.count)
+      const distance = Math.abs(column - target)
+      if (distance > 2.5) continue
+      const span = this.position.fromArray(positions, a * 3).distanceTo(this.velocity.fromArray(positions, b * 3))
+      const strain = Math.max(0, span * MAX_STRETCH / length - 1)
+      const score = Math.min(strain, .24) - distance * .035
+      if (score > best) {
+        best = score
+        origin = column
+      }
+    }
+    return origin / n
+  }
+
+  replaceCloth(cloth: RAPIER.SoftBody, next: CapePattern) {
     const positions = this.cloth.particlePositions()
     const velocities = this.cloth.particleVelocities()
-    for (let i = 0; i < this.count * this.count; i++) {
-      cloth.setParticlePosition(i, this.position.fromArray(positions, i * 3))
-      cloth.setParticleVelocity(i, this.velocity.fromArray(velocities, i * 3))
+    for (let i = 0; i < next.ids.length; i++) {
+      const source = this.pattern.particle[next.ids[i]]
+      cloth.setParticlePosition(i, this.position.fromArray(positions, source * 3))
+      cloth.setParticleVelocity(i, this.velocity.fromArray(velocities, source * 3))
     }
+    for (const seam of this.attachments) seam.particle = next.particle[this.pattern.ids[seam.particle]]
+    this.pattern = next
     // Rebuild each seam from the original bone-local anchor to avoid drift across switches.
     for (const { particle, body, anchor } of this.attachments) {
       this.position.copy(anchor).applyQuaternion(this.carrierRotation.copy(body.rotation())).add(body.translation())
@@ -67,6 +101,7 @@ export class CapeMotion {
       cloth.attachParticle(particle, body)
     }
     this.cloth = cloth
+    this.readEdges()
   }
 
   beforeStep(dt: number, wind = 0, windDirection = 0, time = 0, forwardGroundSpeed = 0) {
@@ -80,7 +115,7 @@ export class CapeMotion {
     // Read a snapshot so damping is independent of edge traversal order.
     const smoothing = .5 * (1 - Math.exp(-12 * dt))
     for (const { a, b } of this.edges) {
-      if (a % this.count === 0 || b % this.count === 0) continue
+      if (this.pattern.ids[a] % this.count === 0 || this.pattern.ids[b] % this.count === 0) continue
       for (let axis = 0; axis < 3; axis++) {
         const ai = a * 3 + axis, bi = b * 3 + axis
         const exchange = (velocities[bi] - velocities[ai]) * smoothing
@@ -89,13 +124,14 @@ export class CapeMotion {
       }
     }
     const angle = windDirection * Math.PI / 180
+    const windX = Math.cos(angle), windZ = Math.sin(angle)
     const windSpeed = Math.max(0, wind) * .29
     // Air entering under the hem makes the cloth stream back as the hero
     // strides forward, exposing the boots without changing the resting cut.
     const groundStride = THREE.MathUtils.smoothstep(forwardGroundSpeed, .25, 2.4)
-    for (let i = 0; i < this.count * this.count; i++) {
-      if (i % this.count === 0) continue // Sewn particles are owned by their rigid anchors.
-      const column = Math.floor(i / this.count), row = i % this.count
+    for (let i = 0; i < this.pattern.ids.length; i++) {
+      if (this.pattern.ids[i] % this.count === 0) continue // Sewn particles are owned by their rigid anchors.
+      const column = Math.floor(this.pattern.ids[i] / this.count), row = this.pattern.ids[i] % this.count
       const exposure = row / (this.count - 1)
       this.velocity.fromArray(this.dampedVelocities, i * 3)
       // Carry most of a fast translation with the wearer to keep the coarse
@@ -109,21 +145,22 @@ export class CapeMotion {
 
       // Local surface orientation determines how much air the fabric catches.
       // Centred differences use the physical folds, including during ragdolls.
-      this.across.fromArray(positions, (Math.min(column + 1, this.count - 1) * this.count + row) * 3)
-        .sub(this.position.fromArray(positions, (Math.max(column - 1, 0) * this.count + row) * 3))
-      this.down.fromArray(positions, (column * this.count + Math.min(row + 1, this.count - 1)) * 3)
-        .sub(this.position.fromArray(positions, (i - 1) * 3))
+      const adjacent = this.pattern.neighbors, at = i * 4
+      this.across.fromArray(positions, adjacent[at + 1] * 3)
+        .sub(this.position.fromArray(positions, adjacent[at] * 3))
+      this.down.fromArray(positions, adjacent[at + 3] * 3)
+        .sub(this.position.fromArray(positions, adjacent[at + 2] * 3))
       this.normal.crossVectors(this.across, this.down).normalize()
       this.position.fromArray(positions, i * 3)
       // Continuous world-space gusts travel across the cloth; the hem receives
       // more turbulence than the sheltered collar, without random frame noise.
       const phase = time * 2.1 - this.position.x * .65 - this.position.z * .43
       const gust = 1 + .18 * Math.sin(phase) + .08 * Math.sin(phase * 2.37 + this.position.y)
-      this.airVelocity.set(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(windSpeed * gust)
+      this.airVelocity.set(windX, 0, windZ).multiplyScalar(windSpeed * gust)
       // Waves arrive later at the free edge. A lateral gust also lifts the hem.
       const flutter = windSpeed * .21 * exposure * Math.sin(phase * 1.73 + column * .41 - exposure * 4.5)
-      this.airVelocity.x -= Math.sin(angle) * flutter
-      this.airVelocity.z += Math.cos(angle) * flutter
+      this.airVelocity.x -= windZ * flutter
+      this.airVelocity.z += windX * flutter
       this.airVelocity.y = flutter * .7 + windSpeed * .24 * exposure + 2.3 * groundStride * exposure ** 2
       this.relativeAir.copy(this.velocity).sub(this.airVelocity)
       const normalSpeed = this.relativeAir.dot(this.normal)
@@ -149,14 +186,14 @@ export class CapeMotion {
     // It follows pitch, banking and ragdoll rotation instead of world axes.
     let forwardLimit = -Infinity
     for (let column = 0; column < this.count; column++) {
-      this.position.fromArray(positions, column * this.count * 3).sub(this.carrierPosition)
+      this.position.fromArray(positions, this.pattern.particle[column * this.count] * 3).sub(this.carrierPosition)
       forwardLimit = Math.max(forwardLimit, this.position.dot(this.forward))
     }
     // Leave half a millimetre for Float32 rounding during the subsequent
     // length projections, especially far from the city origin in flight.
     forwardLimit += FORWARD_ALLOWANCE - .0005
-    for (let i = 0; i < this.count * this.count; i++) {
-      if (i % this.count === 0) continue
+    for (let i = 0; i < this.pattern.ids.length; i++) {
+      if (this.pattern.ids[i] % this.count === 0) continue
       const at = i * 3
       this.position.fromArray(positions, at)
       const excess = this.velocity.copy(this.position).sub(this.carrierPosition).dot(this.forward) - forwardLimit
@@ -171,7 +208,7 @@ export class CapeMotion {
         const dx = positions[bi] - positions[ai], dy = positions[bi + 1] - positions[ai + 1], dz = positions[bi + 2] - positions[ai + 2]
         const distanceSq = dx * dx + dy * dy + dz * dz
         if (distanceSq <= length * length) continue
-        const wa = a % this.count === 0 ? 0 : 1, wb = b % this.count === 0 ? 0 : 1
+        const wa = this.pattern.ids[a] % this.count === 0 ? 0 : 1, wb = this.pattern.ids[b] % this.count === 0 ? 0 : 1
         if (wa + wb === 0) continue
         const correction = (1 - length / Math.sqrt(distanceSq)) / (wa + wb)
         for (let axis = 0; axis < 3; axis++) {
@@ -181,20 +218,20 @@ export class CapeMotion {
         }
       }
     }
-    // A final collar-to-hem pass gives every column a strict length limit,
-    // including abrupt stops, dives and changes of direction at full boost.
-    for (let column = 0; column < this.count; column++) {
-      for (let row = 1; row < this.count; row++) {
-        const i = column * this.count + row, at = i * 3, parent = at - 3
-        this.position.fromArray(positions, at).sub(this.velocity.fromArray(positions, parent))
-        if (this.position.lengthSq() > this.columnLengths[i] ** 2) {
-          this.position.setLength(this.columnLengths[i]).add(this.velocity).toArray(positions, at)
-        }
+    // A final top-down projection only along surviving warp threads.
+    for (let i = 0; i < this.pattern.ids.length; i++) {
+      const parent = this.pattern.neighbors[i * 4 + 2]
+      if (parent === i) continue
+      const at = i * 3, above = parent * 3
+      this.position.fromArray(positions, at).sub(this.velocity.fromArray(positions, above))
+      const length = this.warpLength[this.pattern.ids[i]]
+      if (this.position.lengthSq() > length * length) {
+        this.position.setLength(length).add(this.velocity).toArray(positions, at)
       }
     }
     const velocities = this.cloth.particleVelocities()
-    for (let i = 0; i < this.count * this.count; i++) {
-      if (i % this.count === 0) continue
+    for (let i = 0; i < this.pattern.ids.length; i++) {
+      if (this.pattern.ids[i] % this.count === 0) continue
       const at = i * 3
       this.position.fromArray(positions, at)
       this.velocity.fromArray(this.original, at).sub(this.position)

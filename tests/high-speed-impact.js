@@ -33,7 +33,10 @@ async page => {
       assert(lab.world.impulseJoints.len() === joints + hero.parts.size - 1, 'fall rig is incomplete')
       for (const { body } of hero.parts.values()) body.setLinvel({ x: 0, y: 0, z: 42 }, true)
       for (let i = 0; i < 18 && !d.burns.length; i++) lab.step()
-      assert(d.burns.some(b => b.owner === owner && b.tool === 'impact' && b.speed >= 20), 'released body failed to fracture wall')
+      const strike = d.burns.find(b => b.owner === owner && b.tool === 'impact' && b.speed >= 20)
+      assert(strike, 'released body failed to fracture wall')
+      const oldRadius = .53 + .93 * Math.min(1, (strike.speed/55)**2)
+      assert(strike.radius >= 2*oldRadius, 'high-speed strike kept the previous contact radius')
       const scale = clock.advance(0)
       assert(scale < .33 && !clock.hit(85), 'missing slow motion or duplicate retrigger')
       lab.previousTime = 1000
@@ -60,7 +63,7 @@ async page => {
       assert(lab.world.impulseJoints.len() === joints, 'recovery left dynamic joints attached')
       lab.reset()
       assert(lab.impactTime.advance(0) === 1, 'reset retained slow motion')
-      return { scale, simulated, pieces: chunks.length, fixedStep: dt }
+      return { scale, simulated, radius: strike.radius, pieces: chunks.length, fixedStep: dt }
     } finally {
       if (owner) d.objects.splice(d.objects.indexOf(owner), 1)
       geometry.dispose()

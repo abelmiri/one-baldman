@@ -12,6 +12,12 @@ export type Damage = {
   speed?: number
 }
 
+export const FLIGHT_RADIUS = 2.4
+export function impactRadius(speed: number) {
+  const radius = .53 + Math.min(1, (speed / 55) ** 2) * .93
+  return speed >= HARD_IMPACT ? 2 * radius : radius
+}
+
 const fracture = new THREE.Color('#88776a')
 const EPS = 1e-6
 
@@ -54,15 +60,17 @@ function volume({ shot, end, tangent }: ReturnType<typeof strokes>[number]) {
   // Deep material stays a single slab even when many points strike its face.
   if (depth !== undefined) bound(forward, depth)
   bound(forward.clone().negate(), tool === 'flight' ? radius : .08)
-  if (tool === 'impact' || tool === 'pressure') {
+  if (tool === 'pressure' || (tool === 'impact' && (shot.speed ?? 0) < HARD_IMPACT)) {
     // Split parallel to the panel seams first. The resulting strips can use boxes.
     for (const axis of [v, u]) {
       bound(axis, radius)
       bound(axis.clone().negate(), radius)
     }
   } else {
-    for (let i = 0; i < 8; i++) {
-      const angle = i * Math.PI / 4
+    // Circumscribe the circle so the narrowest clearance is the requested radius.
+    const sides = tool === 'heat' || !tool ? 8 : 12
+    for (let i = 0; i < sides; i++) {
+      const angle = i * Math.PI * 2 / sides
       bound(u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v, Math.sin(angle)), radius)
     }
   }

@@ -1,3 +1,4 @@
+import type { CapePattern } from './CapePattern'
 import { CapeFabric } from './FabricWear'
 import * as THREE from 'three'
 
@@ -8,6 +9,7 @@ export class CapeSurface {
   readonly geometry = new THREE.BufferGeometry()
   readonly material: THREE.MeshPhysicalMaterial
   private fabric = new CapeFabric()
+  private patches: { output: number; a: number; b: number; c: number; d: number; u: number; v: number }[] = []
   private weave: THREE.DataTexture
   private samples: { indices: number[]; weights: number[] }[] = []
   private count: number
@@ -49,8 +51,8 @@ export class CapeSurface {
         const envelope = THREE.MathUtils.smoothstep(v, .04, .3) * (.45 + .55 * v)
         const gathered = u + .035 * Math.sin(v * 5 + u * 9) * (1 - v)
         const fold = Math.cos(gathered * Math.PI * 8) * .044 + .014 * Math.cos(gathered * Math.PI * 16)
-        const cowl = Math.cos(47 * v + 5 * (2 * u - 1) ** 2) * Math.exp(-v * 5)
-        this.folds[index] = (fold - .081) * envelope + .037 * (cowl - 1) * Math.min(1, v * 20) * (1 - v)
+        const cowl = Math.cos(51 * v + 7 * (2 * u - 1) ** 2) * Math.exp(-v * 4)
+        this.folds[index] = (fold - .081) * envelope + .048 * (cowl - 1) * Math.min(1, v * 20) * (1 - v)
         const ripplePhase = u * Math.PI * 6 - v * 7
         this.rippleSines[index] = Math.sin(ripplePhase) * .012 * v * envelope
         this.rippleCosines[index] = Math.cos(ripplePhase) * .012 * v * envelope
@@ -94,10 +96,47 @@ export class CapeSurface {
       roughness: .78, metalness: 0, sheen: 1, sheenColor: '#df5550', sheenRoughness: .69,
       bumpMap: this.weave, bumpScale: .012,
     })
-    this.setWear(0)
+    this.fabric.setWear()
   }
 
-  setWear(stage: number) { this.fabric.setWear(stage) }
+  tear(pattern: CapePattern) {
+    this.fabric.setWear(pattern)
+    // Reuse the original GPU buffers. At cuts each patch only samples the four
+    // particles on its own side, so interpolation cannot sew a slit back up.
+    this.patches.length = 0
+    const h = (this.count - 1) / (pattern.count - 1), w = h * 2
+    const seen = new Uint8Array(this.folds.length)
+    const index = this.geometry.index!
+    let size = 0
+    for (const id of pattern.panels) {
+      const left = Math.floor(id / pattern.count) * w, top = id % pattern.count * h
+      const a = pattern.particle[id] * 3, b = pattern.particle[id + 1] * 3
+      const c = pattern.particle[id + pattern.count] * 3, d = pattern.particle[id + pattern.count + 1] * 3
+      const col = left / w, row = top / h
+      const hem = !pattern.has(col, row + 1) && (row < pattern.count - 2 || pattern.stage >= 3)
+      const freeLeft = !pattern.has(col - 1, row)
+      const freeRight = !pattern.has(col + 1, row)
+      for (let x = 0; x <= w; x++) {
+        for (let y = 0; y <= h; y++) {
+          const i = (left + x) * this.count + top + y
+          if (!seen[i]) {
+            // Taper the loose tips inside their surviving physical panels.
+            const s = x / w, t = y / h
+            const taper = hem ? t * t * (.29 + .15 * Math.sin(id)) : 0
+            const u = s + taper * ((freeLeft ? 1 - s : 0) - (freeRight ? s : 0))
+            const v = t - taper * (.7 + .57 * Math.sin(s * 5.2 + id * 3.91))
+            this.patches.push({ output: i * 3, a,b,c,d,u,v })
+          }
+          seen[i] = 1
+          if (x === w || y === h) continue
+          index.array.set([i, i + 1, i + this.count, i + 1, i + this.count + 1, i + this.count], size)
+          size += 6
+        }
+      }
+    }
+    this.geometry.setDrawRange(0, size)
+    index.needsUpdate = true
+  }
 
   update(previous: Float32Array, current: Float32Array, alpha: number, time: number, wind = 0) {
     const attribute = this.geometry.getAttribute('position') as THREE.BufferAttribute
@@ -108,6 +147,34 @@ export class CapeSurface {
     for (let i = 0; i < current.length; i++) {
       this.particles[i] = previous[i] + (current[i] - previous[i]) * alpha
     }
+    if (this.patches.length) {
+      for (const { output, a, b, c, d, u, v } of this.patches) {
+        for (let axis = 0; axis < 3; axis++) {
+          const p = this.particles
+          const left = p[a + axis] * (1 - v) + p[b + axis] * v
+          const right = p[c + axis] * (1 - v) + p[d + axis] * v
+          positions[output + axis] = left * (1 - u) + right * u
+        }
+      }
+    } else this.interpolateIntact(positions, particleCount)
+    this.updateNormals(positions)
+    const normals = this.geometry.getAttribute('normal')
+    const flutter = 1 + Math.min(1.7, wind / 17)
+    const rippleSin = flutter * Math.sin(time * 1.65), rippleCos = flutter * Math.cos(time * 1.65)
+    const displace = (index: number) => {
+      const offset = this.folds[index] + this.rippleSines[index] * rippleCos + this.rippleCosines[index] * rippleSin
+      for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] += normals.array[index * 3 + axis] * offset
+    }
+    if (this.patches.length) {
+      for (const patch of this.patches) displace(patch.output / 3)
+    } else {
+      for (let i = 0; i < this.folds.length; i++) displace(i)
+    }
+    attribute.needsUpdate = true
+    this.updateNormals(positions)
+  }
+
+  private interpolateIntact(positions: Float32Array, particleCount: number) {
     for (let column = 0; column < this.columnCount; column++) {
       const across = this.samples[column]
       for (let row = 0; row < particleCount; row++) {
@@ -134,35 +201,15 @@ export class CapeSurface {
         }
       }
     }
-    this.updateNormals(positions)
-    const normals = this.geometry.getAttribute('normal')
-    const flutter = 1 + Math.min(1.7, wind / 17)
-    const rippleSin = flutter * Math.sin(time * 1.65), rippleCos = flutter * Math.cos(time * 1.65)
-    for (let column = 0; column < this.columnCount; column++) {
-      for (let row = 1; row < this.count; row++) {
-        const index = column * this.count + row
-        // Residual pleats survive still air. Small travelling ripples give the
-        // relaxed cloth life; both fade out at the sewn collar and follow its
-        // deformed normal through turns, flight and ragdoll motion.
-        // The triangle winding points toward the wearer. Keep decorative
-        // folds outside the collision surface so the suit cannot poke through.
-        // sin(a + t) reuses the spatial phase; only two trig calls per frame.
-        const offset = this.folds[index] + this.rippleSines[index] * rippleCos + this.rippleCosines[index] * rippleSin
-        for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] += normals.array[index * 3 + axis] * offset
-      }
-    }
-    attribute.needsUpdate = true
-    this.updateNormals(positions)
   }
 
   private updateNormals(positions: Float32Array) {
-    // The topology never changes. Work directly on the packed buffers rather
-    // than calling attribute getters/setters for every triangle twice per frame.
     const attribute = this.geometry.getAttribute('normal') as THREE.BufferAttribute
     const normals = attribute.array as Float32Array
     const indices = this.geometry.index!.array
     normals.fill(0)
-    for (let i = 0; i < indices.length; i += 3) {
+    const size = Math.min(indices.length, this.geometry.drawRange.count)
+    for (let i = 0; i < size; i += 3) {
       const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3
       const cbx = positions[c] - positions[b], cby = positions[c + 1] - positions[b + 1], cbz = positions[c + 2] - positions[b + 2]
       const abx = positions[a] - positions[b], aby = positions[a + 1] - positions[b + 1], abz = positions[a + 2] - positions[b + 2]

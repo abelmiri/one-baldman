@@ -14,16 +14,24 @@ async page => {
     const lab = hook.memoizedState.current
     cancelAnimationFrame(lab.raf)
     const d = lab.city.destruction
-    const alphaCoverage = () => {
-      const canvas = lab.capeSurface.material.map.image
-      const rgba = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
-      let visible = 0
-      for (let i = 3; i < rgba.length; i += 4) if (rgba[i] > 127) visible++
-      return visible * 4 / rgba.length
+    const coverageRatio = () => {
+      const pattern = lab.capePattern
+      const geometry = lab.capeSurface.geometry
+      const size = Math.min(geometry.drawRange.count, geometry.index.count)
+      const ratio = pattern.panels.length / (pattern.count - 1) ** 2
+      if (!ratio) {
+        assert(pattern.stage === 5 && !size && !lab.cloth && !lab.clothMesh.visible, 'detached cape still active')
+        return ratio
+      }
+      assert(lab.cloth.numParticles() === pattern.ids.length, 'invisible physics particles survived')
+      assert(lab.cloth.boundary().length === pattern.indices.length, 'surface and solver topology differ')
+      assert(Math.abs(size / geometry.index.count - ratio) < 1e-6, 'rendered hole does not match collider')
+      assert(lab.cloth.numAttachments() === pattern.count, 'collar tore loose')
+      return ratio
     }
     try {
       lab.reset()
-      const coverage = [alphaCoverage()]
+      const coverage = [coverageRatio()]
       const point = new T.Vector3(0, 1, 0), normal = new T.Vector3(0, 0, -1)
       const cuff = side => lab.ragdoll.parts.get(side + 'Forearm').mesh.getObjectByName('gold-cuff-chevron')
       lab.onImpact(point, normal, 3)
@@ -33,12 +41,14 @@ async page => {
         for (let i = 0; i < 4; i++) lab.onImpact(point, normal, 50)
         assert(lab.suitWear === stage * 20, 'duplicate contact damage')
         assert(cuff('right').visible === (stage < 4) && cuff('left').visible === (stage < 5), 'wrong sleeve')
-        coverage.push(alphaCoverage())
+        lab.step()
+        lab.updateMesh()
+        coverage.push(coverageRatio())
         assert(coverage[stage] < coverage[stage - 1], 'cape tear did not grow')
       }
-      assert(coverage[5] < .25, 'cape remained intact')
+      assert(coverage[5] === 0, 'cape remained intact')
       lab.reset()
-      assert(coverage[0] === alphaCoverage() && cuff('right').visible && !lab.suitWear, 'wear retained on reset')
+      assert(coverage[0] === coverageRatio() && cuff('right').visible && !lab.suitWear, 'wear retained on reset')
       const rocks = d.objects.filter(o => o.kind === 'rock')
       const props = d.objects.filter(o => o.kind === 'prop')
       const pebbles = d.objects.filter(o => o.kind === 'pebble')
