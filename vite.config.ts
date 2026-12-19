@@ -39,6 +39,8 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
+  const lab = new URL('water-lab', self.registration.scope).pathname;
+  if (url.pathname === lab || url.pathname.startsWith(lab + '/')) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(caches.open(CACHE).then(async cache =>
       (await cache.match(new URL('index.html', self.registration.scope).href)) || fetch(event.request)));
