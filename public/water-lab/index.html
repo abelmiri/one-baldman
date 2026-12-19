@@ -20,10 +20,11 @@ button:disabled,select:disabled{opacity:.45;cursor:default}small{color:#90b4cd}#
 <body>
 <main>
 <header><h1>آزمایشگاه آب</h1><small dir="ltr">ONE BALDMAN / GPU FLUID LAB</small></header>
-<p>آب سه‌بعدی در یک مخزن بسته. داخل تصویر بکش یا از کلیدهای جهت‌دار استفاده کن تا جسم نارنجی آب را جابه‌جا کند.</p>
+<p>جسم نارنجی را بکش تا آب موج بردارد. برای دیدن ذرات پشت شبیه‌سازی، حالت نمایش را تغییر بده.</p>
 <canvas id="tank" tabindex="0" aria-label="مخزن آب؛ برای جابه‌جایی جسم داخل تصویر بکش یا از کلیدهای جهت‌دار استفاده کن"></canvas>
 <nav aria-label="کنترل شبیه‌سازی">
-<label>حل‌گر <select id="solver" disabled><option value="sph">SPH</option><option value="mpm">MLS-MPM</option></select></label>
+<label>حل‌گر <select id="solver" disabled><option value="sph">SPH</option><option value="mpm" selected>MLS-MPM</option></select></label>
+<label>نمایش <select id="view" disabled><option value="surface">سطح آب</option><option value="particles">ذرات</option></select></label>
 <button id="pause" disabled>مکث</button><button id="reset" disabled>بازنشانی</button><button id="auto" disabled>حرکت خودکار</button>
 </nav>
 <p id="status" role="status" aria-live="polite">در حال راه‌اندازی WebGPU…</p>
