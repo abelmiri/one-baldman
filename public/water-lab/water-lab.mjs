@@ -1,3 +1,5 @@
+import {camera, fieldSize, buildField, traceField} from './fluid-field.mjs'
+
 const canvas = document.querySelector('#tank')
 const $ = id => document.getElementById(id)
 const status = $('status')
@@ -178,15 +180,12 @@ const mpm = uniforms + '\n' + [
 ].join('\n')
 
 
-const render = uniforms + '\n' + [
+const render = uniforms + camera + '\n' + [
 '@group(0) @binding(0) var<storage,read> pos: array<vec4f>;',
 '@group(0) @binding(1) var<uniform> p: Params;',
-'const right=vec3f(0.932,0.0,-0.362);',
-'const up=vec3f(-0.157,0.901,-0.404);',
-'const front=vec3f(0.326,0.433,0.840);',
 'const corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));',
 'fn project(x: vec3f)->vec4f {',
-'  let d=x-vec3f(0.0,1.38,0.0); let sy=min(0.415,0.300*p.view.x);',
+'  let d=x-pivot; let sy=zoom(p.view.x);',
 '  return vec4f(dot(d,right)*sy/p.view.x,dot(d,up)*sy,0.5-dot(d,front)/15.0,1.0);',
 '}',
 'struct V { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) ball: f32, @location(2) @interpolate(flat) radius: f32 };',
@@ -205,19 +204,6 @@ const render = uniforms + '\n' + [
 '  let orange=mix(vec3f(0.57,0.15,0.04),vec3f(1.0,0.67,0.25),l);',
 '  return F(vec4f(mix(water,orange,v.ball)+vec3f(spec*0.31),1.0),v.clip.z-z*v.radius/15.0);',
 '}',
-'@vertex fn splat(@builtin(vertex_index) i: u32,@builtin(instance_index) j: u32)->V {',
-'  let uv=corners[i]; let radius=0.181;',
-'  return V(project(pos[j].xyz+(uv.x*right+uv.y*up)*radius),uv,0.0,radius);',
-'}',
-'struct FluidDepth { @location(0) value: f32, @builtin(frag_depth) depth: f32 };',
-'@fragment fn frontDepth(v: V)->FluidDepth {',
-'  let q=dot(v.uv,v.uv); if(q>=1.0){discard;}',
-'  let d=v.clip.z-sqrt(1.0-q)*v.radius/15.0; return FluidDepth(d,d);',
-'}',
-'@fragment fn opticalDepth(v: V)->@location(0) vec4f {',
-'  let q=dot(v.uv,v.uv); if(q>=1.0){discard;}',
-'  return vec4f(pow(1.0-q,1.25)*v.radius*1.15,0.0,0.0,0.0);',
-'}',
 'struct BoxV { @builtin(position) clip: vec4f, @location(0) color: vec3f, @location(1) world: vec3f };',
 '@vertex fn tank(@location(0) x: vec3f,@location(1) color: vec3f)->BoxV { return BoxV(project(x),color,x); }',
 '@fragment fn tile(v: BoxV)->@location(0) vec4f {',
@@ -228,50 +214,20 @@ const render = uniforms + '\n' + [
 '@fragment fn wall(v: BoxV)->@location(0) vec4f { return vec4f(v.color,1.0); }'
 ].join('\n')
 
-// Renderer only: projected particle depth and optical thickness, then a water composite.
-// Both solvers supply their live position buffer, without a GPU-to-CPU readback.
+// Composite ray-traced water over the tank and the stirrer's opaque depth.
 const surface = /* wgsl */ `
 ${uniforms}
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var a: texture_2d<f32>;
 @group(0) @binding(2) var b: texture_2d<f32>;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
-@group(0) @binding(4) var thickness: texture_2d<f32>;
+@group(0) @binding(4) var optics: texture_2d<f32>;
 @group(0) @binding(5) var linearFilter: sampler;
 
 @vertex fn screen(@builtin(vertex_index) i: u32)->@builtin(position) vec4f {
   return vec4f(array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[i],0,1);
 }
 
-fn blur(x: vec2i, axis: vec2i)->f32 {
-  let size=vec2i(textureDimensions(a));
-  let center=textureLoad(a,x,0).x;
-  if(center>=0.999){return 1.0;}
-  var value=center;
-  var weight=1.0;
-  // Preserve separate surfaces at large depth jumps while removing sphere scalloping.
-  let stride=max(1,i32(round(f32(size.y)/230.0)));
-  for(var i=-6;i<=6;i++) {
-    if(i==0){continue;}
-    let d=textureLoad(a,clamp(x+axis*i*stride,vec2i(0),size-1),0).x;
-    let spatial=exp(-f32(i*i)*0.043);
-    let w=spatial*exp(-abs(center-d)*48.0)*select(0.0,1.0,d<0.999);
-    value+=d*w; weight+=w;
-  }
-  return value/weight;
-}
-@fragment fn smoothX(@builtin(position) f: vec4f)->@location(0) f32 {
-  return blur(vec2i(f.xy),vec2i(1,0));
-}
-@fragment fn smoothY(@builtin(position) f: vec4f)->@location(0) f32 {
-  return blur(vec2i(f.xy),vec2i(0,1));
-}
-fn derivative(a0: f32, c: f32, a1: f32)->f32 {
-  if(a0>=0.999 && a1>=0.999){return 0.0;}
-  if(a0>=0.999){return a1-c;}
-  if(a1>=0.999){return c-a0;}
-  return (a1-a0)*0.5;
-}
 @fragment fn water(@builtin(position) f: vec4f)->@location(0) vec4f {
   let wh=vec2f(textureDimensions(b));
   let xy=vec2i(f.xy);
@@ -279,41 +235,27 @@ fn derivative(a0: f32, c: f32, a1: f32)->f32 {
   let original=textureLoad(b,xy,0).rgb;
   let dim=vec2i(textureDimensions(a));
   let q=clamp(vec2i(uv*vec2f(dim)),vec2i(0),dim-1);
-  // An orthographic ray through the same tank used by the simulation.
-  let mag=min(0.415,0.300*p.view.x);
-  let ray=(2.0*uv.x-1.0)*p.view.x/mag*vec3f(0.932,0.0,-0.362)
-    +(1.0-2.0*uv.y)/mag*vec3f(-0.157,0.901,-0.404)+vec3f(0.0,1.38,0.0);
-  let front=vec3f(0.326,0.433,0.840);
-  let hi=(vec3f(2.4,2.85,1.25)-ray)/front;
-  let lo=(vec3f(-2.4,0.0,-1.25)-ray)/front;
-  let entry=min(hi.x,min(hi.y,hi.z));
-  let exit=max(lo.x,max(lo.y,lo.z));
-  if(entry<exit){return vec4f(original,1.0);}
-  let fluid=textureLoad(a,q,0).x;
-  let d=max(fluid,0.5-entry/15.0);
+  let d=textureLoad(a,q,0).x;
   let solid=textureLoad(sceneDepth,xy,0);
-  if(fluid>=0.999 || d>min(solid+0.00025,0.5-exit/15.0)){return vec4f(original,1.0);}
-  let dx=vec2i(2,0);
-  let dy=vec2i(0,2);
-  let sx=derivative(textureLoad(a,max(vec2i(0),q-dx),0).x,d,textureLoad(a,min(dim-1,q+dx),0).x);
-  let sy=derivative(textureLoad(a,max(vec2i(0),q-dy),0).x,d,textureLoad(a,min(dim-1,q+dy),0).x);
-  let scale=min(0.415,0.300*p.view.x)*f32(dim.y)*15.0/4.0;
-  let n=normalize(vec3f(sx*scale,-sy*scale,1.0));
-  let t=textureSampleLevel(thickness,linearFilter,uv,0).r;
-  let coverage=smoothstep(0.006,0.072,t);
+  if(d>=0.999 || d>solid+0.00035){return vec4f(original,1.0);}
+  let info=textureSampleLevel(optics,linearFilter,uv,0);
+  let n=normalize(info.xyz+vec3f(0.0,0.0,0.0001));
+  // Limit the optical path to the first opaque object behind the water.
+  let t=min(info.w,max(0.0,solid-d)*15.0);
+  let coverage=smoothstep(0.0,0.062,t);
   let shift=n.xy*vec2f(1.0/p.view.x,-1.0)*min(0.038,0.012+t*0.010);
   let refractedUV=clamp(uv-shift,vec2f(0.0),vec2f(1.0));
   let refPixel=clamp(vec2i(refractedUV*wh),vec2i(0),vec2i(wh)-1);
   let bent=textureSampleLevel(b,linearFilter,refractedUV,0).rgb;
   let transmitted=select(bent,original,textureLoad(sceneDepth,refPixel,0)+0.001<d);
-  let transmittance=exp(-min(t,3.2)*vec3f(0.96,0.39,0.24));
-  let body=transmitted*transmittance+vec3f(0.012,0.40,0.47)*(1.0-transmittance);
-  let fresnel=0.025+0.54*pow(1.0-n.z,4.0);
+  let transmittance=exp(-min(t,3.2)*vec3f(1.28,0.54,0.32));
+  let body=transmitted*transmittance+vec3f(0.019,0.36,0.43)*(1.0-transmittance);
+  let fresnel=0.035+0.38*pow(1.0-n.z,4.0);
   let refl=reflect(vec3f(0.0,0.0,-1.0),n);
   let sky=mix(vec3f(0.06,0.17,0.23),vec3f(0.55,0.81,0.91),smoothstep(-0.5,0.8,refl.y));
   let strip=exp(-pow((refl.y-0.54)*9.0,2.0))*smoothstep(-0.72,-0.45,refl.x)*(1.0-smoothstep(0.32,0.67,refl.x));
   let glint=pow(max(0.0,dot(n,normalize(vec3f(-0.27,0.52,0.81)))),55.0);
-  let waterColor=mix(body,sky,fresnel)+vec3f(0.68,0.91,0.96)*(strip*0.25+glint*0.16);
+  let waterColor=mix(body,sky,fresnel)+vec3f(0.68,0.91,0.96)*(strip*0.15+glint*0.12);
   return vec4f(mix(original,waterColor,coverage),1.0);
 }
 `
@@ -341,7 +283,9 @@ async function start() {
   const mc = device.createShaderModule({label:'MLS-MPM',code:mpm})
   const rs = device.createShaderModule({label:'Tank',code:render})
   const fs = device.createShaderModule({label:'Water surface',code:surface})
-  for (const module of [cs, mc, rs, fs]) {
+  const fieldModule=device.createShaderModule({label:'Build water density',code:buildField})
+  const traceModule=device.createShaderModule({label:'Trace water density',code:traceField(uniforms)})
+  for (const module of [cs, mc, rs, fs, fieldModule, traceModule]) {
     const diagnostics = (await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
     if (diagnostics.length) throw new Error(diagnostics.map(m=>m.lineNum+': '+m.message).join('\n'))
   }
@@ -382,22 +326,28 @@ async function start() {
     makeRender('tank','tile','triangle-list',[roomLayout]),
     makeRender('tank','wall','line-list',[roomLayout])
   ])
-  const add={srcFactor:'one',dstFactor:'one',operation:'add'}
-  const makeSplat=(entryPoint,target,hasDepth)=>device.createRenderPipelineAsync({
-    label:entryPoint,layout:rpl,vertex:{module:rs,entryPoint:'splat'},
-    fragment:{module:rs,entryPoint,targets:[target]},
-    primitive:{topology:'triangle-list'},...(hasDepth?{depthStencil}:{})
+  const fieldMass=buffer(fieldSize.reduce((a,b)=>a*b,4),u.STORAGE|u.COPY_DST)
+  const fieldTexture=device.createTexture({label:'Water density',size:fieldSize,dimension:'3d',format:'rgba16float',
+    usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING})
+  const fieldView=fieldTexture.createView()
+  const fieldKernel=entryPoint=>device.createComputePipelineAsync({
+    label:entryPoint,layout:'auto',compute:{module:fieldModule,entryPoint}
   })
-  const screenPass=(entryPoint,target)=>device.createRenderPipelineAsync({
-    label:entryPoint,layout:'auto',vertex:{module:fs,entryPoint:'screen'},
-    fragment:{module:fs,entryPoint,targets:[{format:target}]}
+  const fullscreen=(module,vertex,entryPoint,formats)=>device.createRenderPipelineAsync({
+    label:entryPoint,layout:'auto',vertex:{module,entryPoint:vertex},
+    fragment:{module,entryPoint,targets:formats.map(format=>({format}))}
   })
-  const [splatDepth,splatThickness,smoothX,smoothY,composite]=await Promise.all([
-    makeSplat('frontDepth',{format:'r32float'},true),
-    makeSplat('opticalDepth',{format:'rgba16float',blend:{color:add,alpha:add}},false),
-    screenPass('smoothX','r32float'),screenPass('smoothY','r32float'),screenPass('water',format)
+  const [deposit,pack,trace,composite]=await Promise.all([
+    fieldKernel('deposit'),fieldKernel('pack'),
+    fullscreen(traceModule,'triangle','trace',['r32float','rgba16float']),
+    fullscreen(fs,'screen','water',[format])
   ])
   const filter=device.createSampler({minFilter:'linear',magFilter:'linear'})
+  const depositGroups=positions.map(pos=>makeGroup(deposit.getBindGroupLayout(0),[pos,fieldMass]))
+  const group=(pipeline,entries)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
+  const packing=group(pack,[{binding:1,resource:{buffer:fieldMass}},{binding:2,resource:fieldView}])
+  const tracing=group(trace,[{binding:0,resource:{buffer:uniform}},{binding:1,resource:fieldView},{binding:2,resource:filter}])
+  const fieldGroups=fieldSize.map(n=>Math.ceil(n/4))
   const lx=-2.4,rx=2.4,z0=-1.25,z1=1.25,top=2.85
   const floorPoints=[[lx,0,z0],[rx,0,z0],[rx,0,z1],[lx,0,z0],[rx,0,z1],[lx,0,z1]]
   const room = floorPoints.flatMap(point=>[...point,.10,.21,.30])
@@ -493,19 +443,11 @@ async function start() {
     const half=[Math.max(1,Math.round(w*fluidScale)),Math.max(1,Math.round(h*fluidScale))]
     const color=make('Tank color',format,[w,h])
     const depth=make('Tank depth','depth32float',[w,h])
-    const fluidDepth=make('Nearest particle','depth32float',half,false)
-    const raw=make('Fluid depth','r32float',half)
-    const tmp=make('Horizontal depth','r32float',half)
-    const smooth=make('Smooth fluid depth','r32float',half)
-    const thick=make('Fluid thickness','rgba16float',half)
-    const group=(pipeline,entries)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
-    targets={color,depth,fluidDepth,raw,tmp,smooth,thick,
-      destroy:()=>textures.forEach(texture=>texture.destroy()),
-      horizontal:group(smoothX,[{binding:1,resource:raw}]),
-      horizontalRefine:group(smoothX,[{binding:1,resource:smooth}]),
-      vertical:group(smoothY,[{binding:1,resource:tmp}]),
-      final:group(composite,[{binding:0,resource:{buffer:uniform}},{binding:1,resource:smooth},
-        {binding:2,resource:color},{binding:3,resource:depth},{binding:4,resource:thick},{binding:5,resource:filter}])
+    const hit=make('Water depth','r32float',half)
+    const optics=make('Water normal and thickness','rgba16float',half)
+    targets={color,depth,hit,optics,destroy:()=>textures.forEach(texture=>texture.destroy()),
+      final:group(composite,[{binding:0,resource:{buffer:uniform}},{binding:1,resource:hit},
+        {binding:2,resource:color},{binding:3,resource:depth},{binding:4,resource:optics},{binding:5,resource:filter}])
     }
   }
   const background={r:.033,g:.072,b:.108,a:1}
@@ -524,14 +466,19 @@ async function start() {
     else pass.draw(6,1,0,N)
     pass.end()
   }
-  function renderPass(enc,view,clearValue,pipeline,group,count=0,depth) {
-    const pass=enc.beginRenderPass({
-      colorAttachments:[{view,loadOp:'clear',storeOp:'store',clearValue}],
-      ...(depth?{depthStencilAttachment:{view:depth,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'}}:{})
-    })
-    pass.setPipeline(pipeline);pass.setBindGroup(0,group)
-    if(count)pass.draw(6,count)
-    else pass.draw(3)
+  const clear=(view,clearValue)=>({view,clearValue,loadOp:'clear',storeOp:'store'})
+  function renderPass(enc,pipeline,bindGroup,colorAttachments) {
+    const pass=enc.beginRenderPass({colorAttachments})
+    pass.setPipeline(pipeline);pass.setBindGroup(0,bindGroup);pass.draw(3);pass.end()
+  }
+  let lastFieldTick=-1
+  function updateField(enc) {
+    if(lastFieldTick===tick)return
+    lastFieldTick=tick
+    enc.clearBuffer(fieldMass)
+    const pass=enc.beginComputePass()
+    pass.setPipeline(deposit);pass.setBindGroup(0,depositGroups[read]);pass.dispatchWorkgroups(groups)
+    pass.setPipeline(pack);pass.setBindGroup(0,packing);pass.dispatchWorkgroups(...fieldGroups)
     pass.end()
   }
   function frame(time) {
@@ -542,7 +489,7 @@ async function start() {
     // Keep the queue bounded on a slow GPU rather than sending stale work.
     resize()
     const dt=prev?Math.min(.05,(time-prev)/1000):0; prev=time
-    if(resetRequested){reset();resetRequested=false}
+    if(resetRequested){reset();resetRequested=false;lastFieldTick=-1}
     const oldX=bx, oldZ=bz
     if(!paused) {
       elapsed+=dt
@@ -574,13 +521,9 @@ async function start() {
       drawScene(enc,output,true)
     } else {
       drawScene(enc,targets.color,false)
-      renderPass(enc,targets.raw,far,splatDepth,rg[read],N,targets.fluidDepth)
-      renderPass(enc,targets.thick,empty,splatThickness,rg[read],N)
-      renderPass(enc,targets.tmp,far,smoothX,targets.horizontal)
-      renderPass(enc,targets.smooth,far,smoothY,targets.vertical)
-      renderPass(enc,targets.tmp,far,smoothX,targets.horizontalRefine)
-      renderPass(enc,targets.smooth,far,smoothY,targets.vertical)
-      renderPass(enc,output,background,composite,targets.final)
+      updateField(enc)
+      renderPass(enc,trace,tracing,[clear(targets.hit,far),clear(targets.optics,empty)])
+      renderPass(enc,composite,targets.final,[clear(output,background)])
     }
     device.queue.submit([enc.finish()])
     canvas.dataset.steps=String(tick)
@@ -604,7 +547,7 @@ async function start() {
   }
   window.addEventListener('pagehide',e=>{
     if(e.persisted)return
-    cancelAnimationFrame(raf);targets?.destroy();device.destroy()
+    cancelAnimationFrame(raf);targets?.destroy();fieldTexture.destroy();device.destroy()
   },{once:true})
   raf=requestAnimationFrame(frame)
 }
