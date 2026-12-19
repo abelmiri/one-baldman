@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 
 const BURSTS = 320, SITES = 32, LAYERS = 12, LIFETIME = 90
+const COLLAPSE_OPACITY = .8
 const IMPACT_SCALE = 2, COLLAPSE_SCALE = 4
 const CAPACITY = BURSTS + SITES * LAYERS
 
@@ -154,7 +155,7 @@ export class ImpactDust {
       if (particle.age < 0) continue
       alive = true
       const t = particle.age / particle.lifetime
-      const fade = particle.collapse ? (1 - t) * .85 : (1 - t) ** 2
+      const fade = particle.collapse ? (1 - t) * .85 * COLLAPSE_OPACITY : (1 - t) ** 2
       draw(particle.position, particle.size * (1 + t * 2.6),
         fade * THREE.MathUtils.smoothstep(t, 0, particle.collapse ? .025 : .06), particle.smoke ? 1 : 0)
     }
@@ -166,7 +167,7 @@ export class ImpactDust {
       const distance = camera.position.distanceTo(cloud.center)
       const count = distance > 260 ? 3 : distance > 125 ? 6 : LAYERS
       const t = cloud.age / LIFETIME
-      const fade = (1 - THREE.MathUtils.smoothstep(t, .48, 1)) * cloud.density
+      const fade = (1 - THREE.MathUtils.smoothstep(t, .48, 1)) * cloud.density * COLLAPSE_OPACITY
       // Match the expanding plume and use the strongest site to bound overlapping haze.
       const radius = cloud.width * (1 + t * .45)
       const inside = 1 - THREE.MathUtils.smoothstep(distance / radius, .35, 1)

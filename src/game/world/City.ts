@@ -171,6 +171,7 @@ export class City {
     }
     // Ground paths stay in the static city even when the structure above is cut.
     if (this.structureOwner && (this.fixtureOwner === this.structureOwner || cameraWall || y + sy / 2 > .3
+      || (this.structureOwner.kind === 'building' && matrix.elements[13] > .3 * CITY_SCALE)
       || ['rock', 'pebble', 'prop'].includes(this.structureOwner.kind))) this.structureOwner.parts.push(instance)
     if (this.fixtureOwner && this.fixtureOwner === this.structureOwner && structural) {
       this.obstacle(x, y, z, sx, sy, sz, true, shape)
@@ -490,6 +491,16 @@ export class City {
     this.put('box', C.trim, x, y - h / 2 - .08, z + .15, w + .4, .16, .35, 0, null, true, false)
   }
 
+  private lowRise(w: number, d: number, floors: number) {
+    const footprint = this.mapBuildings[this.mapBuildings.length - 1]
+    const center = new THREE.Vector3().setFromMatrixPosition(this.transform)
+    const rotation = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(this.transform))
+    // A bungalow can lose its lower walls while the upper walls and roof fall together.
+    const courses = Math.max(2, floors)
+    this.structureOwner!.tower = { center, footprint, floors: courses, pitch: footprint.height * CITY_SCALE / courses,
+      width: w * CITY_SCALE, depth: d * CITY_SCALE, rotation }
+  }
+
   private building(x: number, z: number, w: number, d: number, floors: number, color: string, shops = false, office = false) {
     this.structure('building', () => this.at(x, z, 0, () => {
       const h = floors * 2.9 + .6
@@ -499,6 +510,7 @@ export class City {
         this.put('box', C.trim, 0, 3.8, d/2+.3, 15, .14, .1, 0, null, true, false)
       }
       this.box(color, 0, h / 2, 0, w, h, d, 0, 'plaster')
+      this.lowRise(w, d, floors)
       this.obstacle(0, h / 2, 0, w, h, d, true)
       for (let f = 0; f < floors; f++) {
         for (const side of [-1, 1]) {
@@ -553,6 +565,7 @@ export class City {
       // Keep the eaves at 4.05 and anchor the shell at grade like taller buildings.
       const h = 4.05
       this.box(color, 0, h / 2, 0, 8, h, 7.6, 0, 'plaster')
+      this.lowRise(8, 7.6, 1)
       this.obstacle(0, h / 2, 0, 8, h, 7.6, true)
       this.put('roof', roof, 0, 5, 0, 9.4, 2.5, 9.2)
       this.obstacle(0, 5, 0, 9.4, 2.5, 9.2, true, 'roof')

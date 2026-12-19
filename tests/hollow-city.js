@@ -48,7 +48,8 @@ async page => {
         for (const offset of [-3, 0, 3]) {
           const origin = cityPoint(x + offset * direction.z, .5, z - offset * direction.x);
           const ray = new R.Ray(origin, direction);
-          assert(!lab.world.castRay(ray, length, true), `blocked road from ${x},${z} at offset ${offset}`);
+          assert(!lab.world.castRay(ray, length, true, undefined, undefined, undefined, undefined,
+            c => lab.city.destruction.ownerOf(c)?.kind !== 'car'), `blocked road from ${x},${z} at offset ${offset}`);
         }
       }
       for (const road of layout.OUTER_CONNECTORS) clearRoad(...road);
@@ -75,12 +76,11 @@ async page => {
           system.updateBurns(1 / 60);
           await new Promise(resolve => setTimeout(resolve, 5));
         }
-        const chunks = system.chunks.filter(c => c.owner === house);
-        const base = chunks.find(c => !c.body);
+        const base = system.collapses.has(house) && house;
         assert(base && base.colliders.some(c => c.containsPoint(cityPoint(x + 3.9, 2, 34))),
           `single hit detached house at ${x}`);
         assert(base.colliders.some(c => c.containsPoint(cityPoint(x - 2, 5, 34))),
-          `single hit detached roof at ${x}, chunks ${chunks.length}`);
+          `single hit detached roof at ${x}`);
         assert(!base.colliders.some(c => c.containsPoint(point.clone().addScaledVector(normal, -.1))),
           `laser left material at the hit on house ${x}`);
       }

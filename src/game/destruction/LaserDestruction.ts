@@ -313,7 +313,7 @@ export class LaserDestruction {
     tool: 'pressure' | 'impact' | 'flight', speed: number, radius: number, depth: number, floorY?: number) {
     const owner = 'owner' in target ? target.owner : target
     if (owner.tower) {
-      if (tool === 'pressure' || speed >= HARD_IMPACT) {
+      if (tool === 'pressure' || speed >= HARD_IMPACT || floorY !== undefined) {
         this.hitTower(owner, point, direction, radius, depth, speed, floorY)
       }
       return
@@ -342,15 +342,18 @@ export class LaserDestruction {
     const target = this.targets.get(collider.handle)
     const owner = target && ('owner' in target ? target.owner : target)
     const distance = from.distanceTo(to)
-    if (!target || owner?.kind !== 'building' || distance < 1e-6 || this.burns.length >= MAX_BURNS) return
+    if (!target || owner?.kind !== 'building' || distance < 1e-6) return
     if (owner.tower) {
       const axis = to.clone().sub(from).normalize()
+      // Include both end caps. A grazing sweep may only touch trim alongside the hero.
       const steps = Math.ceil(distance / FLIGHT_RADIUS)
       for (let i = 0; i < steps; i++) {
-        this.hitTower(owner, from.clone().lerp(to, i / steps), axis, FLIGHT_RADIUS, distance / steps + FLIGHT_RADIUS, 0)
+        const start = from.clone().lerp(to, i / steps).addScaledVector(axis, -FLIGHT_RADIUS * .6)
+        this.hitTower(owner, start, axis, FLIGHT_RADIUS, distance / steps + FLIGHT_RADIUS * 1.6, 0)
       }
       return
     }
+    if (this.burns.length >= MAX_BURNS) return
     if (!this.flightTargets.has(owner)) {
       const bounds = new THREE.Box3()
       for (const part of owner.parts) {

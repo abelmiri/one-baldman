@@ -63,7 +63,7 @@ export class Ragdoll {
   private flightContact?: FlightContactHandler
   private impactPassThrough?: (collider: RAPIER.Collider, speed: number) => boolean
   private flightBuilding?: (collider: RAPIER.Collider) => object | undefined
-  private flightSweepShape = new RAPIER.Ball(1.15)
+  private flightSweepShape = new RAPIER.Ball(1.65)
   private flightSweepHits = new Set<object>()
   private flightFrom = new THREE.Vector3()
   private flightTo = new THREE.Vector3()

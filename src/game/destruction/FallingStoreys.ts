@@ -48,7 +48,8 @@ export class FallingStoreys {
     private burst: (point: THREE.Vector3, width: number, speed: number) => void,
     private panel: (matrix: THREE.Matrix4, color: THREE.Color) => Panel,
     private ground: (collider: RAPIER.Collider) => boolean,
-    private recycle: (piece: Panel) => void) {}
+    private recycle: (piece: Panel) => void,
+    private depth = width, private orientation = new THREE.Quaternion()) {}
 
   release(center: THREE.Vector3, height: number, lever: number, lean: number, pieces: Panel[],
     colliders: RAPIER.Collider[], remove: (collider: RAPIER.Collider) => void) {
@@ -155,18 +156,20 @@ export class FallingStoreys {
   private carve(point: THREE.Vector3, radius: number, speed: number) {
     const bounds = new THREE.Box3(), size = new THREE.Vector3(), origin = new THREE.Vector3()
     const cut = new THREE.Box3()
+    const inverse = new THREE.Matrix4().makeRotationFromQuaternion(this.orientation).invert()
     let changed = false
     for (const { body, pieces, center, height, broken } of this.sections) {
       if (broken) continue
       origin.copy(point).sub(body.translation()).applyQuaternion(this.rotation.copy(body.rotation()).invert())
       if (Math.abs(origin.y) > height / 2 + radius + 6) continue
+      origin.applyMatrix4(inverse)
       cut.min.copy(origin).addScalar(-radius)
       cut.max.copy(origin).addScalar(radius)
       for (let i = body.numColliders() - 1; i >= 0; i--) {
         const collider = body.collider(i)
         const shape = collider.shape
         if (!(shape instanceof RAPIER.Cuboid)) {
-          if (collider.intersectsShape(new RAPIER.Cuboid(radius, radius, radius), point, body.rotation())) {
+          if (collider.intersectsShape(new RAPIER.Cuboid(radius, radius, radius), point, this.rotation.copy(body.rotation()).multiply(this.orientation))) {
             this.world.removeCollider(collider, true)
             changed = true
           }
@@ -174,7 +177,7 @@ export class FallingStoreys {
         }
         size.copy(shape.halfExtents).multiplyScalar(2)
         bounds.copy(unit).applyMatrix4(this.matrix.compose(this.position.copy(collider.translationWrtParent()!),
-          this.rotation.copy(collider.rotationWrtParent()!), size))
+          this.rotation.copy(collider.rotationWrtParent()!), size).premultiply(inverse))
         if (!bounds.intersectsBox(cut)) continue
         const rest = subtractBox(bounds, cut)
         if (!rest) continue
@@ -182,17 +185,17 @@ export class FallingStoreys {
         this.world.removeCollider(collider, true)
         for (const box of rest) {
           box.getSize(size).multiplyScalar(.5)
-          const p = box.getCenter(this.position)
-          this.attach(body, RAPIER.ColliderDesc.cuboid(size.x, size.y, size.z).setTranslation(p.x, p.y, p.z))
+          const p = box.getCenter(this.position).applyQuaternion(this.orientation)
+          this.attach(body, RAPIER.ColliderDesc.cuboid(size.x, size.y, size.z).setTranslation(p.x, p.y, p.z).setRotation(this.orientation))
         }
       }
       // Panels retain the original city coordinates until render().
-      cut.translate(center)
+      cut.translate(this.position.copy(center).applyMatrix4(inverse))
       for (let i = pieces.length - 1; i >= 0; i--) {
         const piece = pieces[i]
         const { mesh, matrix, index } = piece
         if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
-        bounds.copy(mesh.geometry.boundingBox!).applyMatrix4(matrix)
+        bounds.copy(mesh.geometry.boundingBox!).applyMatrix4(this.matrix.multiplyMatrices(inverse, matrix))
         if (!bounds.intersectsBox(cut)) continue
         const rest = subtractBox(bounds, cut)
         if (!rest) continue
@@ -205,8 +208,8 @@ export class FallingStoreys {
         this.recycle(piece)
         if (mesh.geometry.type === 'BoxGeometry') for (const box of rest) {
           box.getSize(size)
-          pieces.push(this.panel(new THREE.Matrix4().makeScale(size.x, size.y, size.z)
-            .setPosition(box.getCenter(this.position)), color))
+          pieces.push(this.panel(new THREE.Matrix4().compose(box.getCenter(this.position).applyQuaternion(this.orientation),
+            this.orientation, size), color))
         }
       }
     }
@@ -226,9 +229,10 @@ export class FallingStoreys {
       mesh.setMatrixAt(index, hidden)
       mesh.instanceMatrix.needsUpdate = true
     }
-    const span = this.width / 2
+    rotation.multiply(this.orientation)
+    const span = this.width / 2, depth = this.depth / 2
     for (const x of [-1, 1]) for (const z of [-1, 1]) {
-      const p = new THREE.Vector3(x * span / 2, 0, z * span / 2).applyQuaternion(rotation).add(center)
+      const p = new THREE.Vector3(x * span / 2, 0, z * depth / 2).applyQuaternion(rotation).add(center)
       const v = velocity.clone().multiplyScalar(.55).addScaledVector(this.toward, 3)
       const slab = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(p.x, p.y, p.z).setRotation(rotation).setUserData('tower-rubble')
@@ -236,14 +240,14 @@ export class FallingStoreys {
         .setGravityScale(BUILDING_GRAVITY_SCALE)
         .setAngularDamping(.7).setLinearDamping(.16).setCcdEnabled(true))
       const thickness = Math.max(.45, height * .12)
-      this.world.createCollider(RAPIER.ColliderDesc.cuboid(span * .46, thickness / 2, span * .46)
+      this.world.createCollider(RAPIER.ColliderDesc.cuboid(span * .46, thickness / 2, depth * .46)
         .setDensity(720).setFriction(.95).setRestitution(.01), slab)
       const blocks: Panel[] = []
       for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
         const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(
           (Math.random() - .5) * .18, (Math.random() - .5) * .48, (Math.random() - .5) * .18))
-        m.scale(new THREE.Vector3(span * (.44 + Math.random() * .1), thickness, span * (.44 + Math.random() * .1)))
-        m.setPosition(dx * span * .235, 0, dz * span * .235)
+        m.scale(new THREE.Vector3(span * (.44 + Math.random() * .1), thickness, depth * (.44 + Math.random() * .1)))
+        m.setPosition(dx * span * .235, 0, dz * depth * .235)
         blocks.push(this.panel(m, new THREE.Color([0x716c64, 0x9d9485, 0x525d60, 0xaba192][Math.floor(Math.random() * 4)])))
       }
       this.sections.push({ body: slab, pieces: blocks, center: new THREE.Vector3(), height: thickness, broken: true, moving: true })
@@ -305,7 +309,8 @@ export function readImpacts(world: RAPIER.World, body: RAPIER.RigidBody, record:
           if (!local) continue
           const point = new THREE.Vector3().copy(local).applyQuaternion(new THREE.Quaternion().copy(other.rotation())).add(other.translation())
           const normal = new THREE.Vector3().copy(manifold.normal()).multiplyScalar(flipped ? 1 : -1)
-          const speed = Math.min(85, Math.sqrt(impulse / 40))
+          // Persistent pressure under a pile of slabs is not a fresh crash.
+          const speed = Math.min(85, Math.sqrt(impulse / 40), 5 * impulse / mass)
           if (speed > 3) record(other, point, normal, speed)
         }
       })

@@ -1,3 +1,4 @@
+import { fabricMaterial } from './hero/FabricAir'
 import { breaksOnContact } from './destruction/LaserDestruction'
 import { HARD_IMPACT, ImpactTime } from './ImpactTime'
 import * as THREE from 'three'
@@ -333,11 +334,7 @@ export class ClothLab {
     const spacing = 2.7 / (COUNT - 1)
     const mass = cape ? CAPE_MASS : CLOTH_MASS
     const radius = cape ? 0.018 : 0.04
-    const material = RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
-    if (cape) {
-      // Allow the cape to bend without stretching its fabric.
-      material.bendSoftness = { naturalFrequency: this.settings.stiffness * .3, dampingRatio: .8 }
-    }
+    const material = cape ? fabricMaterial(this.settings.stiffness) : RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
     const groups = !cape ? 0xffffffff : fastCape ? FAST_CAPE_COLLISION_GROUPS : CAPE_COLLISION_GROUPS
     const desc = cape ? capeDescription(this.capePattern) : RAPIER.SoftBodyDesc.cloth(
       vector(-1.35, 3.75, -1.35), vector(spacing, 0, 0), vector(0, 0, spacing), COUNT, COUNT,
@@ -365,7 +362,7 @@ export class ClothLab {
     // same tick requires only one allocation. Rest lengths never bake in stretch.
     if (torn) {
       const next = new CapePattern(COUNT, stage, this.capePattern, this.capeMotion.tearOrigin(this.capeStrike))
-      this.scraps.release(this.world, this.cloth, this.capePattern, next)
+      this.scraps.release(this.world, this.cloth, this.capePattern, next, this.settings.stiffness)
       this.capePattern = next
     }
     if (!this.capePattern.panels.length) {
@@ -414,7 +411,7 @@ export class ClothLab {
       this.impactDestructionUntil = this.elapsed + 6
     }
     const air = windAt(this.settings.wind, this.elapsed)
-    this.scraps.step(this.world, STEP, air, this.settings.windDirection)
+    this.scraps.step(this.world, STEP, air, this.settings.windDirection, this.elapsed)
     this.capeMotion?.beforeStep(STEP, air, this.settings.windDirection, this.elapsed, this.ragdoll.forwardGroundSpeed)
     this.cloth?.resetForces(true)
     if (this.cloth && this.settings.wind > 0 && !this.capeMotion) {

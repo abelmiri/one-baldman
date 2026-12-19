@@ -1,3 +1,4 @@
+import { FabricAir } from './FabricAir'
 import * as THREE from 'three'
 import { CapePattern } from './CapePattern'
 import RAPIER from '@dimforge/rapier3d'
@@ -18,12 +19,8 @@ export class CapeMotion {
   private carrierAngularVelocity = new THREE.Vector3()
   private boundaryVelocity = new THREE.Vector3()
   private particleVelocity = new THREE.Vector3()
-  private normal = new THREE.Vector3()
-  private across = new THREE.Vector3()
-  private down = new THREE.Vector3()
+  private air = new FabricAir()
   private areaNormals: Float32Array
-  private airVelocity = new THREE.Vector3()
-  private relativeAir = new THREE.Vector3()
   private edges: { a: number; b: number; length: number }[] = []
   private attachments: { particle: number; body: RAPIER.RigidBody; anchor: THREE.Vector3 }[] = []
   private original: Float32Array
@@ -126,23 +123,7 @@ export class CapeMotion {
         this.dampedVelocities[bi] -= exchange
       }
     }
-    // Sum oriented triangle areas. Folded faces shield each other, and
-    // particles on a torn edge catch less air for the same particle mass.
-    this.areaNormals.fill(0)
-    const faces = this.pattern.indices
-    for (let f = 0; f < faces.length; f += 3) {
-      const a = faces[f] * 3, b = faces[f + 1] * 3, c = faces[f + 2] * 3
-      this.position.fromArray(positions, a)
-      this.down.fromArray(positions, b).sub(this.position)
-      this.across.fromArray(positions, c).sub(this.position)
-      this.normal.crossVectors(this.down, this.across)
-      for (let j = f; j < f + 3; j++) {
-        const at = faces[j] * 3
-        this.areaNormals[at] += this.normal.x
-        this.areaNormals[at + 1] += this.normal.y
-        this.areaNormals[at + 2] += this.normal.z
-      }
-    }
+    this.air.measure(positions, this.pattern.indices, this.areaNormals)
     // Each face contributes one third of its area (half the cross product).
     const meanArea = 1.67 * (1.38 + .924) / 2 / this.count ** 2
     const angle = windDirection * Math.PI / 180
@@ -165,33 +146,8 @@ export class CapeMotion {
         .addScaledVector(this.previousCarrierVelocity, -carry)
         .sub(this.carrierVelocity).multiplyScalar(drag).add(this.carrierVelocity)
 
-      this.normal.fromArray(this.areaNormals, i * 3)
-      const area = this.normal.length()
-      if (area > 0) this.normal.multiplyScalar(1 / area)
-      const pressureScale = Math.min(1.6, area / (6 * meanArea))
-      this.position.fromArray(positions, i * 3)
-      // Advect gusts along the wind, with a slower crosswind eddy and
-      // independent vertical fluctuations at the exposed hem.
-      const along = windX * this.position.x + windZ * this.position.z
-      const side = windX * this.position.z - windZ * this.position.x
-      const phase = time * 2.1 - along * .72
-      const eddy = phase * 1.83 + side * 2.4 - this.position.y * 1.7
-      const gust = 1 + .16 * Math.sin(phase) + .09 * Math.sin(eddy)
-      this.airVelocity.set(windX, 0, windZ).multiplyScalar(windSpeed * gust)
-      const flutter = windSpeed * exposure * (.16 * Math.sin(eddy) + .07 * Math.sin(phase * 3 - side))
-      this.airVelocity.x -= windZ * flutter
-      this.airVelocity.z += windX * flutter
-      this.airVelocity.y = windSpeed * exposure * (.09 + .19 * Math.sin(eddy * .8 - exposure * 3)
-        + .08 * Math.sin(phase * 2.7 + side)) + 2.3 * groundStride * exposure ** 2
-      this.relativeAir.copy(this.velocity).sub(this.airVelocity)
-      const normalSpeed = this.relativeAir.dot(this.normal)
-      // Implicit quadratic drag cannot overshoot the air velocity at full boost.
-      // Normal pressure dominates; light tangential drag lets cloth stream out.
-      const normalDrag = pressureScale * (.85 + 3.7 * groundStride * exposure) * Math.abs(normalSpeed) * dt
-      const skinDrag = pressureScale * (.025 + .08 * exposure * Math.min(1, windSpeed / 4)) * this.relativeAir.length() * dt
-      this.relativeAir.addScaledVector(this.normal, -normalSpeed * normalDrag / (1 + normalDrag))
-        .multiplyScalar(1 / (1 + skinDrag))
-      this.velocity.copy(this.airVelocity).add(this.relativeAir)
+      this.air.apply(this.velocity, i, positions, this.areaNormals, dt, time, windX, windZ, windSpeed,
+        meanArea, exposure, groundStride)
       this.cloth.setParticleVelocity(i, this.velocity)
     }
     this.previousCarrierVelocity.copy(this.carrierVelocity)

@@ -26,10 +26,10 @@ async page => {
       body.setLinvel({ x: 0, y: -speed, z: 0 }, true)
       return { stack, body }
     }
-    const contains = (body, x) => {
+    const contains = (body, x, z = 0) => {
       const pos = body.translation()
       return Array.from({ length: body.numColliders() }, (_, i) => body.collider(i))
-        .some(c => c.containsPoint({ x: pos.x+x, y: pos.y, z: pos.z }))
+        .some(c => c.containsPoint({ x: pos.x+x, y: pos.y, z: pos.z + z }))
     }
     const results = []
     for (const mode of ['breath', 'protected', 'fast', 'idle']) {
@@ -67,7 +67,7 @@ async page => {
       for (const { stack } of [upper, lower, reference]) stack.contacts()
     }
     for (const [section, edge] of [[upper, 9.5], [lower, -9.5]]) {
-      assert(contains(section.body, 0) && !contains(section.body, edge), 'Expected two local openings')
+      assert(contains(section.body, 0) && !contains(section.body, edge, 4.5) && !contains(section.body, edge, -4.5), 'Expected two local openings')
       assert(section.body.rotation().w === 1, 'Collision twisted a falling slab')
     }
     const pos = upper.body.translation()

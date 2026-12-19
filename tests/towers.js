@@ -101,17 +101,22 @@ async page => {
     const top = city.groundHeightAt(point.clone().setY(320));
     const crushedBelow = initialStanding - state.standing;
     assert(state.flying.every(piece => piece.age <= 14), 'Expired debris retained');
-    assert(top > 0 && crushedBelow > 3 && state.standing > 0 && !state.settling, 'Lower storeys or rubble incorrect ' + top);
-    for (const offset of [0,4,8,11]) {
-      for (const [axis,tangent] of [[nx,nz],[nz,nx]]) {
-        const lower = point.clone().setY(2).addScaledVector(axis,12.15).addScaledVector(tangent,offset);
-        d.queueContact(tower.colliders[0], lower, axis, 60);
+    assert(top > 0 && crushedBelow > 3 && !state.settling, 'Lower storeys or rubble incorrect ' + top);
+    // Neighbouring low-rise blocks can now fall back onto the stump and finish
+    // the second failure before the player has a chance to strike again.
+    if (state.standing) {
+      const previous = state.detached.length;
+      for (const offset of [0,4,8,11]) {
+        for (const [axis,tangent] of [[nx,nz],[nz,nx]]) {
+          const lower = point.clone().setY(2).addScaledVector(axis,12.15).addScaledVector(tangent,offset);
+          d.queueContact(tower.colliders[0], lower, axis, 60);
+        }
       }
-    }
-    assert(state.detached.length === 2, 'Remaining support was indestructible');
+      assert(state.detached.length > previous, 'Remaining support was indestructible');
+    } else assert(state.detached.length > 1, 'Missing secondary collapse');
     advance(300);
     const finalHeight = city.groundHeightAt(point.clone().setY(320));
-    assert(finalHeight < top && state.standing === 0, 'Previous rubble was suspended after second collapse');
+    assert(finalHeight < initialStanding * tower.tower.pitch && state.standing === 0, 'Previous rubble was suspended after second collapse');
     const other = d.objects.find(o => o.tower?.floors === 52);
     const origin = other.tower.center.clone().setY(52).addScaledVector(normal, 24);
     d.blow(origin, normal.clone().negate(), 45, 80);

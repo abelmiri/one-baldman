@@ -31,23 +31,27 @@ export class TowerSupports {
   private total = 0
   private layers = new Map<number, Set<number>>()
 
-  constructor(center: THREE.Vector3, width: number, coreAlongX: boolean) {
-    const half = width / 2 - .27
+  constructor(center: THREE.Vector3, width: number, coreAlongX: boolean, depth = width, rotation = new THREE.Quaternion()) {
+    const halfX = width / 2 - .27, halfZ = depth / 2 - .27
     const add = (x: number, z: number, weight: number, column = false) => {
-      this.paths.push({ x: center.x + x, z: center.z + z, weight, column })
+      const p = new THREE.Vector3(x, 0, z).applyQuaternion(rotation).add(center)
+      this.paths.push({ x: p.x, z: p.z, weight, column })
       this.total += weight
     }
-    for (const side of [-half, half]) {
+    this.minimumBias = Math.min(6, .52 * Math.min(halfX, halfZ))
+    for (const side of [-1, 1]) {
       for (let i = -8; i <= 8; i++) {
-        const u = half * i / 8.5
-        add(side, u, 1)
-        add(u, side, 1)
-        if (side > 0 && Math.abs(u) > 1.8) add(coreAlongX ? u : 0, coreAlongX ? 0 : u, 3)
+        const x = halfX * i / 8.5, z = halfZ * i / 8.5
+        add(side * halfX, z, 1)
+        add(x, side * halfZ, 1)
+        if (side > 0 && Math.abs(coreAlongX ? x : z) > 1.8) add(coreAlongX ? x : 0, coreAlongX ? 0 : z, 3)
       }
-      for (const u of [-half, 0, half]) add(side, u, 8, true)
-      add(0, side, 8, true)
+      for (const x of [-halfX, 0, halfX]) add(x, side * halfZ, 8, true)
+      add(0, side * halfZ, 8, true)
     }
   }
+
+  private minimumBias: number
 
   sever(index: number, cut: THREE.Box3, center: THREE.Vector3, load: number) {
     const lost = this.layers.get(index) ?? new Set<number>()
@@ -65,7 +69,7 @@ export class TowerSupports {
     // High loads reduce the reserve. Losing an entire edge also permits
     // overturning even if the opposite side can still carry vertical load.
     const loss = weight / this.total
-    if (loss < .49 - .11 * load && !(columns >= 3 && loss >= .21 && bias.length() > weight * 6)) return
+    if (loss < .49 - .11 * load && !(columns >= 3 && loss >= .21 && bias.length() > weight * this.minimumBias)) return
     return bias.divideScalar(weight)
   }
 }
