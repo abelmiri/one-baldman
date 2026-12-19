@@ -1,3 +1,4 @@
+import { CityWater, SEA_FLOOR, SEA_HALF, SEA_LEVEL, offshore } from '../fluid/CityWater'
 import type { WaterBodyPart } from '../hero/Ragdoll'
 import { ParkPond } from '../fluid/ParkPond'
 import { trafficRoutes, type Driver } from './Traffic'
@@ -64,6 +65,7 @@ export class City {
   private randomState = 7319
   private shellLayouts = new Map<string, ShellCell[]>()
   private water: THREE.ShaderMaterial
+  private cityWater: CityWater
   private parkPond?: ParkPond
   private lamps = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffc569', emissiveIntensity: .35 })
   private readonly hiddenLampMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
@@ -89,18 +91,25 @@ export class City {
           world = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: `varying vec3 world; uniform float time; uniform float night;
         void main() { vec2 p = world.xz;
+          // Match the volumetric surface's sky and sun without tracing the distant sea.
           float wave = sin(p.x * .7 + sin(p.y * .32 + time) * 1.8 + time * 1.2);
           float detail = sin(p.y * 1.3 - p.x * .6 + time * .9);
-          float crest = smoothstep(.91, 1., wave * detail);
-          vec3 c = mix(vec3(.011,.19,.35), vec3(.027,.43,.57), .5 + .16 * wave);
-          c += crest * .045; c *= mix(1., .32, night);
-          gl_FragColor = vec4(c,1.);
+          vec3 n = normalize(vec3(.095*wave, 1., .075*detail));
+          vec3 v = normalize(cameraPosition-world);
+          vec3 reflected = reflect(-v,n);
+          float facing = clamp(dot(n,v),0.,1.);
+          float fresnel = .035 + .61*pow(1.-facing,5.);
+          vec3 sky = mix(vec3(.026,.085,.12),vec3(.28,.49,.66),smoothstep(-.08,.65,reflected.y));
+          float sun = pow(max(0.,dot(reflected,normalize(vec3(-.40,.76,.42)))),34.);
+          vec3 c = mix(vec3(.012,.12,.165),sky,fresnel) + sun*vec3(.24,.30,.32);
+          c += .02*wave*detail;
+          gl_FragColor = vec4(c*mix(1.,.27,night),1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
     })
     this.route = this.roundedRoute(INNER_ROAD_HALF, INNER_ROAD_RADIUS)
-    this.terrain()
+    this.cityWater = new CityWater(this.root, this.terrain(), invalidate)
     this.streets()
     this.civicQuarter()
     this.park(invalidate)
@@ -334,9 +343,9 @@ export class City {
   }
 
   private terrain() {
-    const ocean = new THREE.Mesh(new THREE.PlaneGeometry(1400, 1400, 80, 80), this.water)
+    const ocean = new THREE.Mesh(new THREE.PlaneGeometry(2*SEA_HALF/CITY_SCALE, 2*SEA_HALF/CITY_SCALE, 80, 80), this.water)
     ocean.rotation.x = -Math.PI / 2
-    ocean.position.y = -2.2
+    ocean.position.y = SEA_LEVEL / CITY_SCALE
     this.root.add(ocean)
     const island = this.roundShape(ISLAND_HALF * 2, ISLAND_HALF * 2, ISLAND_RADIUS)
     const land = new THREE.Mesh(this.textures.apply(new THREE.ExtrudeGeometry(island,
@@ -378,6 +387,7 @@ export class City {
         this.obstacle(x, .12, z, .18, .18, .18, false, 'sphere')
       })
     }
+    return ocean
   }
 
   private streets() {
@@ -683,7 +693,7 @@ export class City {
     }
     this.fountain = this.fixture('prop', () => {
       this.put('cylinder', C.trim, 6, .2, -41.5, 3, .6, 3)
-      this.put('cylinder', '#279ca8', 6, .54, -41.5, 2.65, .08, 2.65, 0, null, false, false)
+      this.cityWater.add('fountain', this.put('cylinder', '#279ca8', 6, .54, -41.5, 2.65, .08, 2.65, 0, null, false, false))
       this.put('cylinder', C.trim, 6, 1.1, -41.5, .45, 1.3, .45)
       this.put('cylinder', '#83d0cf', 6, 1.85, -41.5, 1.05, .15, 1.05)
     })
@@ -1093,8 +1103,9 @@ export class City {
   private towerRoof(use: RoofUse, trim: string) {
     // All fittings belong to the tower so they disappear with a destroyed roof.
     const solid = (color: string, x: number, y: number, z: number, w: number, h: number, d: number) => {
-      this.put('box', color, x, y, z, w, h, d)
+      const part = this.put('box', color, x, y, z, w, h, d)
       this.obstacle(x, y, z, w, h, d, true)
+      return part
     }
     for (const side of [-12, 12]) {
       solid('#415463', side, .45, 0, .24, .9, 24)
@@ -1113,7 +1124,7 @@ export class City {
       return
     }
     if (use === 'pool') {
-      solid('#189eaf', 0, .12, 0, 10, .24, 17)
+      this.cityWater.add('pool', solid('#189eaf', 0, .12, 0, 10, .24, 17))
       for (const side of [-1, 1]) {
         solid(C.white, side * 5.25, .16, 0, .5, .32, 18)
         solid(C.white, 0, .16, side * 8.75, 10, .32, .5)
@@ -1273,6 +1284,7 @@ export class City {
   }
 
   dispose() {
+    this.cityWater.dispose()
     this.parkPond?.dispose()
     this.occlusion.dispose()
     this.destruction.dispose()
@@ -1295,6 +1307,8 @@ export class City {
     const ground = world.createCollider(RAPIER.ColliderDesc.cuboid(SHORE_HALF * CITY_SCALE, groundHalfHeight, SHORE_HALF * CITY_SCALE)
       .setTranslation(0, GROUND_HEIGHT - groundHalfHeight, 0).setFriction(.85))
     this.destruction.reset(world, ground)
+    // A single submerged support lets the hero reach the water after flying over the coast.
+    world.createCollider(RAPIER.ColliderDesc.cuboid(SEA_HALF, .1, SEA_HALF).setTranslation(0, SEA_FLOOR - .1, 0))
     for (const { center, shape, rotation, owner } of this.obstacles) {
       if (owner?.kind === 'tree') continue
       const collider = world.createCollider(new RAPIER.ColliderDesc(shape)
@@ -1373,7 +1387,7 @@ export class City {
   }
 
   groundHeightAt(position: THREE.Vector3) {
-    let height = GROUND_HEIGHT
+    let height = offshore(position.x, position.z) ? SEA_FLOOR : GROUND_HEIGHT
     this.supportRay.origin.x = position.x
     this.supportRay.origin.y = position.y
     this.supportRay.origin.z = position.z
@@ -1387,9 +1401,11 @@ export class City {
 
   updatePond(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string, WaterBodyPart> | undefined, reduced: boolean) {
     this.parkPond?.update(delta,camera,parts,reduced)
+    this.cityWater.update(delta,camera,parts,reduced,this.jets.geometry.getAttribute('position') as THREE.BufferAttribute)
   }
 
   setNight(night: boolean) {
+    this.cityWater.setNight(night)
     this.parkPond?.setNight(night)
     this.water.uniforms.night.value = Number(night)
     this.lamps.emissiveIntensity = night ? 3 : .35
@@ -1398,6 +1414,7 @@ export class City {
   }
 
   resetTraffic() {
+    this.cityWater.reset()
     this.parkPond?.reset()
     this.trafficTime = 0
     for (const car of this.traffic) car.driver.reset()

@@ -92,7 +92,7 @@ fn surfaceAt(x:vec3f)->f32 {
 }
 `;
 
-export async function createPond(seed, bank, onDensity, onLost, showParticles, layout, speed=POND_SPEED) {
+export async function createPond(seed, bank, onDensity, onLost, showParticles, layout, speed=POND_SPEED, ocean=false) {
   const BYTES=layout.field.size.reduce((a,b)=>a*b,1)
   const PADDED_BYTES=Math.ceil(BYTES/4)*4
   const nodes=layout.dims.reduce((a,b)=>a*b,1)
@@ -154,6 +154,47 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
     const packGroup=group(pack.getBindGroupLayout(0),[densityGrid,packed])
     const sprayGroups=splash?positions.map((pos,i)=>group(splash.getBindGroupLayout(0),[pos,velocities[i],spray,uniform,densityGrid])):null
     const groups=Math.ceil(count/64)
+    // A moving ocean window retains waves in the overlap. Recycle only the
+    // particles leaving the patch into calm water along the incoming edge.
+    let shift
+    if(ocean){
+      const scroll=device.createShaderModule({label:'Ocean window',code:/* wgsl */ `
+        @group(0) @binding(0) var<storage,read_write> positions:array<vec4f>;
+        @group(0) @binding(1) var<storage,read_write> velocity:array<vec4f>;
+        @group(0) @binding(2) var<storage,read_write> affine:array<vec4f>;
+        @group(0) @binding(3) var<uniform> delta:vec4f;
+        @compute @workgroup_size(64) fn moveWindow(@builtin(global_invocation_id) id:vec3u){
+          let i=id.x;
+          if(i>=arrayLength(&positions)){return;}
+          let old=positions[i];
+          let p=old.xz-delta.xy;
+          let span=delta.zw;
+          let wrap=floor(p/span+.5);
+          let next=p-wrap*span;
+          positions[i]=vec4f(next.x,old.y,next.y,old.w);
+          if(any(wrap!=vec2f(0.))){
+            positions[i].y=min(old.y,1.01);
+            positions[i].w=1.;
+            velocity[i]=vec4f(0.);
+            for(var j=0u;j<3u;j++){affine[i*3u+j]=vec4f(0.);}
+          }
+        }`})
+      const slide=await kernel(scroll,'moveWindow')
+      const motion=create(16,u.UNIFORM|u.COPY_DST)
+      const offset=new Float32Array([0,0,layout.hi[0]-layout.lo[0]-.58,layout.hi[2]-layout.lo[2]-.58])
+      const windows=positions.map((pos,i)=>group(slide.getBindGroupLayout(0),[pos,velocities[i],affine,motion]))
+      shift=(dx,dz)=>{
+        if(disposed)return
+        generation++
+        since=1
+        offset[0]=dx;offset[1]=dz
+        device.queue.writeBuffer(motion,0,offset)
+        const encoder=device.createCommandEncoder()
+        const pass=encoder.beginComputePass()
+        pass.setPipeline(slide);pass.setBindGroup(0,windows[read]);pass.dispatchWorkgroups(groups);pass.end()
+        device.queue.submit([encoder.finish()])
+      }
+    }
     function reset() {
       if(disposed)return
       generation++
@@ -256,7 +297,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
       return steps>0
     }
     ready=true
-    return {advance,reset,dispose:destroy,get ticks(){return ticks}}
+    return {advance,reset,shift,dispose:destroy,get ticks(){return ticks}}
   } catch(error) {
     destroy()
     throw error

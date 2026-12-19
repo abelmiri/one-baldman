@@ -4,6 +4,7 @@ import type { WaterBodyPart } from '../hero/Ragdoll'
 
 type Solver = {
   readonly ticks: number
+  shift?(dx: number, dz: number): void
   advance(dt: number, capsules: Float32Array, count: number, elapsed: number, hz: number, renderDelta: number, sprayHz: number): boolean
   reset(): void
   dispose(): void
@@ -20,10 +21,10 @@ type ComputeModule = {
   POND_SPEED: number
   POND_SURFACE_HZ: number
   densityRange: number
-  pondLayout(halfX: number, halfZ: number): PondLayout
+  pondLayout(halfX: number, halfZ: number, depth?: number): PondLayout
   seedPond(layout: PondLayout, inside: (x:number,z:number)=>boolean): Float32Array
   createPond(seed: Float32Array, bank: Float32Array, onDensity: (data: Uint8Array, points: Float32Array) => void,
-    onLost: (error: unknown) => void, showParticles: boolean, layout: PondLayout, speed: number): Promise<Solver | null>
+    onLost: (error: unknown) => void, showParticles: boolean, layout: PondLayout, speed: number, ocean: boolean): Promise<Solver | null>
 }
 
 const VERTEX = /* glsl */ `
@@ -39,7 +40,7 @@ precision highp sampler3D;
 uniform sampler3D density;
 uniform sampler2D shoreline;
 uniform vec3 densityOrigin, densityDimensions, boxMin, boxMax;
-uniform float voxel, densityRange, night;
+uniform float voxel, densityRange, night, ocean;
 uniform mat4 worldToPond, clipFromPond;
 in vec3 pondPoint;
 out vec4 outColor;
@@ -116,6 +117,8 @@ void main() {
   vec4 clip=clipFromPond*vec4(p,1.);
   gl_FragDepth=clip.z/clip.w*.5+.5;
   float alpha=(.43+.46*max(optical,fresnel))*smoothstep(.013,.082,path);
+  // Fade into the continuous far-water plane before reaching the simulation bank.
+  if(ocean > .5) alpha *= 1. - smoothstep(.56,.93,length(p.xz/boxMax.xz));
   gl_FragColor=vec4(color,alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -212,11 +215,12 @@ export class ParkPond {
   private voxelCount = 0
 
   constructor(private parent: THREE.Group, outline: THREE.Vector2[], pondY: number,
-    private fallback: THREE.Mesh, private invalidate: () => void) {
+    private fallback: THREE.Mesh, private invalidate: () => void,
+    private kind: 'park' | 'ocean' | 'pool' | 'fountain' = 'park') {
     const box=new THREE.Box2().setFromPoints(outline)
     const size=box.getSize(new THREE.Vector2())
     const mid=box.getCenter(new THREE.Vector2())
-    this.center.set(mid.x, GROUND_HEIGHT - .20, mid.y)
+    this.center.set(mid.x, kind==='park' ? GROUND_HEIGHT - .20 : pondY, mid.y)
     this.half.copy(size).multiplyScalar(.5).addScalar(.20)
     this.transform.makeTranslation(this.center.x,this.center.y,this.center.z)
     this.inverse.copy(this.transform).invert()
@@ -228,14 +232,44 @@ export class ParkPond {
     this.bed.name='Park pond bed'
     this.bed.userData.worldSpaceEffect=true
     this.bed.visible=false
-    parent.add(this.bed)
+    if(kind==='park')parent.add(this.bed)
+  }
+
+  // Reuse the ocean grid and compiled kernels across the entire map.
+  recenter(x: number, z: number) {
+    const dx=x-this.center.x, dz=z-this.center.z
+    this.center.x=x
+    this.center.z=z
+    this.transform.setPosition(this.center)
+    this.inverse.copy(this.transform).invert()
+    for(const object of [this.surface,this.points]){
+      if(!object)continue
+      object.matrix.copy(this.transform)
+      object.matrixWorldNeedsUpdate=true
+    }
+    if(!this.solver?.shift || Math.hypot(dx,dz)>this.half.x*1.5){
+      this.reset()
+      return
+    }
+    this.solver.shift(dx,dz)
+    for(const {lastA,lastB} of this.tracks.values()){
+      lastA.x-=dx;lastA.z-=dz
+      lastB.x-=dx;lastB.z-=dz
+    }
+    for(let i=0;i<this.spray.length;i+=STRIDE){
+      this.spray[i]-=dx
+      this.spray[i+2]-=dz
+    }
+    // The previous texture belongs to the old coordinates.
+    this.hasSample=false
+    this.syncVisibility()
   }
 
   get depth() { return this.pondDepth }
 
   get state() { return this.failed?'fallback':this.active&&this.hasSample?'volumetric':this.loading?'loading':'idle' }
 
-  update(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string,WaterBodyPart> | undefined, reduced: boolean) {
+  update(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string,WaterBodyPart> | undefined, reduced: boolean, jets?: THREE.BufferAttribute) {
     if(this.disposed||this.failed)return
     const pelvis=parts?.get('pelvis')?.body.translation()
     const near = pelvis && Math.hypot(pelvis.x-this.center.x,pelvis.z-this.center.z)<48
@@ -251,10 +285,11 @@ export class ParkPond {
     if(!this.inspectParticles)this.animateSplash(delta*this.waterSpeed)
     this.sampleDelta=Math.min(.10,this.sampleDelta+delta)
     this.bodyCount=this.packCapsules(parts)
+    if(jets)this.packJets(jets)
     const now=performance.now()
     const renderDelta=this.lastDraw?Math.min(.067,(now-this.lastDraw)/1000):1/this.surfaceHz
     this.lastDraw=now
-    if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.surfaceHz,renderDelta,this.reduced?20:30)){
+    if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.kind==='ocean' ? (reduced?20:30) : this.surfaceHz,renderDelta,this.reduced?20:30)){
       for(const track of this.tracks.values()){
         track.lastA.copy(track.a);track.lastB.copy(track.b);track.synced=true
       }
@@ -291,12 +326,27 @@ export class ParkPond {
     return count
   }
 
+  // Use the descending ends of the visible fountain jets as swept contacts.
+  private packJets(jets: THREE.BufferAttribute) {
+    for(let i=0;i<jets.count && this.bodyCount*16<this.capsuleData.length;i++){
+      const x=jets.getX(i)-this.center.x, y=jets.getY(i)-this.center.y, z=jets.getZ(i)-this.center.z
+      if(y>1.15 || x*x+z*z<6)continue
+      const at=this.bodyCount++*16
+      for(const offset of [0,4,8,12]){
+        this.capsuleData[at+offset]=x
+        this.capsuleData[at+offset+1]=y+(offset>=8 ? this.sampleDelta*9 : 0)
+        this.capsuleData[at+offset+2]=z
+      }
+      this.capsuleData[at+3]=.105
+    }
+  }
+
   private syncVisibility() {
     const visible=Boolean(this.surface&&this.active&&this.hasSample&&!this.failed&&!this.disposed)
     if(this.surface)this.surface.visible=visible&&!this.inspectParticles
     if(this.points)this.points.visible=visible&&this.pointCount>0
     this.bed.visible=visible
-    this.fallback.visible=!visible
+    this.fallback.visible=this.kind==='ocean'||!visible
   }
 
   setNight(night: boolean) {
@@ -325,7 +375,7 @@ export class ParkPond {
       const url = new URL(import.meta.env.BASE_URL+'water-shared/pond-compute.mjs',window.location.href).href
       const module: ComputeModule=await import(/* @vite-ignore */ url)
       if(this.disposed)return
-      const layout=module.pondLayout(this.half.x,this.half.y)
+      const layout=module.pondLayout(this.half.x,this.half.y,this.kind==='pool'||this.kind==='fountain' ? .56 : undefined)
       this.pondDepth=layout.depth
       this.surfaceHz=module.POND_SURFACE_HZ
       this.waterSpeed=this.options.get('pondSpeed')==='1'?1:module.POND_SPEED
@@ -351,7 +401,7 @@ export class ParkPond {
         this.hasSample=true
         this.syncVisibility()
         if(this.active)this.invalidate()
-      },()=>this.useFallback(),this.inspectParticles,layout,this.waterSpeed)
+      },()=>this.useFallback(),this.inspectParticles,layout,this.waterSpeed,this.kind==='ocean')
       if(this.disposed){engine?.dispose();return}
       if(!engine){this.useFallback();return}
       this.solver=engine
@@ -377,7 +427,7 @@ export class ParkPond {
     const material=new THREE.ShaderMaterial({
       glslVersion:THREE.GLSL3,vertexShader:VERTEX,fragmentShader:FRAGMENT,
       side:THREE.BackSide,transparent:true,depthWrite:true,
-      uniforms:{density:{value:this.texture},shoreline:{value:this.bankTexture},
+      uniforms:{ocean:{value:Number(this.kind==='ocean')},density:{value:this.texture},shoreline:{value:this.bankTexture},
         densityOrigin:{value:new THREE.Vector3(...layout.field.origin)},
         densityDimensions:{value:new THREE.Vector3(nx,ny,nz)},
         voxel:{value:layout.field.spacing},densityRange:{value:module.densityRange},night:{value:this.night},
@@ -386,7 +436,7 @@ export class ParkPond {
     })
     const geometry=new THREE.BoxGeometry(this.half.x*2,layout.hi[1],this.half.y*2).translate(0,layout.hi[1]*.5,0)
     this.surface=new THREE.Mesh(geometry,material)
-    this.surface.name='Park pond volumetric water'
+    this.surface.name=this.kind==='park'?'Park pond volumetric water':this.kind+' volumetric water'
     this.surface.matrix.copy(this.transform)
     this.surface.matrixAutoUpdate=false
     this.surface.visible=false
