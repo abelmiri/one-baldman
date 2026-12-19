@@ -43,12 +43,43 @@ for (const speed of [20, 35, 55, 90]) {
   assert(area >= Math.PI * radius ** 2 && area < 1.03 * Math.PI * radius ** 2)
   assert(Math.abs(ejected[0].bounds.max.x - radius) < 1e-5)
 }
+// A wall and the floor beneath it can belong to the same solid.
+for (const speed of [0, 55]) {
+  const floor = structuredClone(new THREE.Plane(new THREE.Vector3(0, -1, 0), 3.9))
+  const cut = fractureMaterial([face], [{ point, direction, radius: impactRadius(speed), depth: 1, tool: 'impact', speed, floor }])
+  const intact = y => cut.solids.some(cell => cell.planes.every(plane => plane.distanceToPoint(new THREE.Vector3(0, y, .2)) <= 1e-6))
+  assert(intact(3.89) && !intact(3.91), 'recovery cut crossed the floor or spared the wall')
+}
 assert.equal(FLIGHT_RADIUS, 2.4)
 const heat = { tool: 'heat', point, direction, radius: .4, depth: .62, surfaceNormal: direction.clone().negate() }
 const samples = Array.from({ length: 32 }, (_, i) => ({ ...heat, point: point.clone().setX(i * .3 - 4.65) }))
 const heated = fractureMaterial([face, rear], samples)
 assert(heated.solids.includes(rear), 'sweep reached a second surface')
 assert(heated.solids.length <= 9, 'straight sweep split each sample separately')
+// Probe near the outer edge, where two circular holes alone leave material.
+for (const distance of [.55, .8, 1.1, 1.6, 1.61]) {
+  const prior = { point, normal: heat.surfaceNormal }
+  const first = fractureMaterial([face], [heat])
+  const next = { ...heat, point: point.clone().setX(distance) }
+  const cut = fractureMaterial(first.solids, [next], [prior])
+  const probe = new THREE.Vector3(distance / 2, 4.39, .2)
+  const solid = cut.solids.some(cell => cell.planes.every(plane => plane.distanceToPoint(probe) <= 1e-6))
+  assert.equal(solid, distance > 4 * heat.radius, `bridge at distance ${distance}`)
+}
+// A diagonal sweep interrupted twice across a facade and its window trim.
+const along = new THREE.Vector3(1, -.25, 0).normalize()
+const sweep = [-2, -1.5, -.2, .3, 1.8, 2.3].map(offset => ({
+  ...heat, point: point.clone().addScaledVector(along, offset),
+}))
+const facade = [face, box(12, 4, -.2, false)]
+const continuous = fractureMaterial(facade, sweep)
+for (const offset of [-.85, 1.05]) {
+  for (const z of [-.2, .2]) {
+    const probe = point.clone().addScaledVector(along, offset).setZ(z)
+    assert(!continuous.solids.some(cell => cell.planes.every(plane => plane.distanceToPoint(probe) <= 1e-6)),
+      `uncut facade at ${offset}, z=${z}`)
+  }
+}
 const building = { kind: 'building', visible: true, moving: false, solids: [face, glass] }
 const pressure = { tool: 'pressure', point, direction, radius: 2, depth: 1.4, speed: 80 }
 const { groups, supportedCount } = groupMaterial({ ...building, shots: [pressure] })

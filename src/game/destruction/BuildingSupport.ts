@@ -52,7 +52,7 @@ function contactBetween(a: LaserSolid, b: LaserSolid): Contact {
 type Edge = { to: number; reverse: number; capacity: number }
 
 /** Route weight through all alternative attachments before declaring a neck weak. */
-export function breakWeakBuildingConnections(solids: LaserSolid[], connections: SolidConnections): LaserSolid[] {
+export function breakWeakBuildingConnections(solids: LaserSolid[], connections: SolidConnections, supportLength = SUPPORT_LENGTH): LaserSolid[] {
   if (!solids.some(cell => cell.bounds.min.y <= .08)) return solids
   connectedGroups(solids, connections)
   const count = solids.length, source = count, sink = count + 1
@@ -72,8 +72,8 @@ export function breakWeakBuildingConnections(solids: LaserSolid[], connections: 
       if (a >= b) continue
       const contact = contactBetween(cell, other)
       joints.push({ a, b, contact })
-      add(a, b, contact.area * SUPPORT_LENGTH)
-      add(b, a, contact.area * SUPPORT_LENGTH)
+      add(a, b, contact.area * supportLength)
+      add(b, a, contact.area * supportLength)
     }
   })
   const levels = new Int32Array(graph.length), cursors = new Int32Array(graph.length)

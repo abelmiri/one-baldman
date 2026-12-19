@@ -1,3 +1,4 @@
+import { armScale, armX, armY, legY, torsoY } from './Proportions'
 import * as THREE from 'three'
 
 type Rig = ReadonlyMap<string, { mesh: THREE.Mesh }>
@@ -45,7 +46,7 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
     inverses.push(new THREE.Matrix4().makeRotationZ(roll).setPosition(x, y, 0).invert())
     return bones.push(bone) - 1
   }
-  const chest = joint('chest', 0, 1.77), abs = joint('abdomen', 0, 1.43), hips = joint('pelvis', 0, 1.13)
+  const chest = joint('chest', 0, 1.77), abs = joint('abdomen', 0, torsoY(1.43)), hips = joint('pelvis', 0, torsoY(1.13))
   const positions: number[] = [], indices: number[] = [], uv: number[] = [], panels: number[] = []
   const joints: number[] = [], weights: number[] = [], tailoring: number[] = [], anatomy: number[] = []
   const segments = 48
@@ -102,7 +103,11 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
           z += Math.max(0, front) * (.019 * hump(y - .883, .15) + .022 * hump(y - .604, .042))
         }
         const neckline = body ? .03 * Math.max(0,front)**2 * smooth(y,1.94,2.025) : 0
-        positions.push(sign * offset + x + side * bulge, y-neckline, z + front * bulge)
+        const sleeveBlend = sleeve ? 1 - smooth(y, 1.79, 1.99) : 0
+        const girth = sleeve ? .92 + (armScale - .92) * sleeveBlend : body ? 1 : .96
+        const centerX = THREE.MathUtils.lerp(offset, armX(offset), sleeveBlend)
+        const heightY = body ? torsoY(y) : sleeve ? THREE.MathUtils.lerp(y, armY(y), sleeveBlend) : legY(y)
+        positions.push(sign * centerX + (x + side * bulge) * girth, heightY - neckline, (z + front * bulge) * girth)
         uv.push(u * (body ? 2 : 1), height * 1.35)
         panels.push((panel % 3 + .01 + .98 * u) / 3, (Math.floor(panel / 3) + .01 + .98 * height) / 2)
         // The reference is sampled in bind space. Suppress edge spill, badges
@@ -128,10 +133,10 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
     const side = sign < 0 ? 'right' : 'left'
     section(arm, sign, sign < 0 ? 1 : 2,
       joint(side + 'Shoulder', sign * .385, 1.91),
-      joint(side + 'UpperArm', sign * .512, 1.647, -sign * .25),
-      joint(side + 'Forearm', sign * .603, 1.244, -sign * .247))
+      joint(side + 'UpperArm', sign * armX(.512), armY(1.647), -sign * .25),
+      joint(side + 'Forearm', sign * armX(.603), armY(1.244), -sign * .247))
     section(leg, sign, sign < 0 ? 3 : 4, hips,
-      joint(side + 'Thigh', sign * .184, .828), joint(side + 'Shin', sign * .212, .375))
+      joint(side + 'Thigh', sign * .184, legY(.828)), joint(side + 'Shin', sign * .212, legY(.375)))
   }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))

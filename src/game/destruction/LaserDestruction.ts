@@ -1,4 +1,4 @@
-import { FLIGHT_RADIUS, impactRadius, fractureMaterial, isBox, propPieces, type Damage } from './Fracture'
+import { FLIGHT_RADIUS, heatBridgeReach, impactRadius, fractureMaterial, isBox, propPieces, type HeatMark, type Damage } from './Fracture'
 import { pressureWave } from './PressureWave'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -12,11 +12,13 @@ import { clipSolid, laserSolid, solidGeometry, translatedSolid, type LaserSolid,
 
 export type DestructiblePart = {
   geometry: THREE.BufferGeometry; matrix: THREE.Matrix4; color: THREE.Color
+  fractureParts?: { geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]
   mesh?: THREE.InstancedMesh; index?: number; structural?: boolean
 }
 export type Destructible = {
   kind: CarveInput['kind']; parts: DestructiblePart[]; colliders: RAPIER.Collider[]
   damaged: boolean; transform?: THREE.Object3D; stop?: () => void
+  supportLength?: number
   velocity?: THREE.Vector3
 }
 export function breaksOnContact(owner: Destructible, speed: number) {
@@ -26,13 +28,14 @@ export function breaksOnContact(owner: Destructible, speed: number) {
   return speed * 3.6 > 50
 }
 
-type Chunk = { owner: Destructible; solids: LaserSolid[]; mesh: THREE.Mesh; body?: RAPIER.RigidBody; settled?: boolean; debrisAge?: number; idleAge?: number; archiveKey?: string; archiving?: boolean; hydrating?: Promise<boolean>; colliders: RAPIER.Collider[]; cells: Map<LaserSolid, RAPIER.Collider>; connections: SolidConnections }
+type Chunk = { heatMarks?: HeatMark[]; owner: Destructible; solids: LaserSolid[]; mesh: THREE.Mesh; body?: RAPIER.RigidBody; settled?: boolean; debrisAge?: number; idleAge?: number; archiveKey?: string; archiving?: boolean; hydrating?: Promise<boolean>; colliders: RAPIER.Collider[]; cells: Map<LaserSolid, RAPIER.Collider>; connections: SolidConnections }
 type LaserHit = { collider: RAPIER.Collider; point: THREE.Vector3; direction: THREE.Vector3; eye: number; radius?: number; depth?: number; surfaceNormal?: THREE.Vector3 }
 type Burn = {
   owner: Destructible; target: Destructible | Chunk; elapsed: number; duration: number; radius?: number; depth?: number
   drawIndex?: number; dirty: boolean; workerFailures?: number
   tool: NonNullable<Damage['tool']>
   speed?: number
+  floorY?: number
   point: THREE.Vector3; direction: THREE.Vector3; normal: THREE.Vector3
   worldPoint: THREE.Vector3; worldDirection: THREE.Vector3; worldNormal: THREE.Vector3
 }
@@ -51,12 +54,13 @@ type PreparedCarve = {
   groupInfo: CarveOutput['groupInfo']; bodies: (RAPIER.RigidBody | undefined)[]; connections: SolidConnections[]
 }
 const MELT_TIME = 1.5
-const BUILDING_LASER_RADIUS = .4
-const BUILDING_LASER_DEPTH = .62
+const BUILDING_LASER_RADIUS = .4 * Math.SQRT2
+const BUILDING_LASER_DEPTH = 1.24
 const MAX_BURNS = 256
 const MAX_DEBRIS = 128
 const DEBRIS_LIFETIME = 30
-const DEBRIS_DISTANCE = 150
+const BUILDING_DEBRIS_LIFETIME = 60
+const DEBRIS_DISTANCE = 300
 const COLD_STORAGE_DELAY = 8
 
 // Rapier's descriptor factories defer validation to WASM. A collapsed convex
@@ -130,7 +134,7 @@ export class LaserDestruction {
         void main() {
           float glow = 1.0 - smoothstep(0.2, 1.0, length(spotUv * 2.0 - 1.0));
           vec3 color = mix(vec3(0.8, 0.005, 0.0), vec3(1.0, 0.25, 0.015), heat * heat * glow);
-          gl_FragColor = vec4(color, glow * (0.65 + 0.3 * heat));
+          gl_FragColor = vec4(color, glow * (0.32 + 0.16 * heat));
         }`,
       transparent: true, depthWrite: false, toneMapped: false,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
@@ -181,7 +185,7 @@ export class LaserDestruction {
     this.drawBurn(this.burnMarks.count++, burn)
   }
 
-  queueContact(collider: RAPIER.Collider, point: THREE.Vector3, normal: THREE.Vector3, speed = 0) {
+  queueContact(collider: RAPIER.Collider, point: THREE.Vector3, normal: THREE.Vector3, speed = 0, floorY?: number) {
     if (normal.lengthSq() < 1e-8) return
     const target = this.targets.get(collider.handle)
     if (!target) return
@@ -192,18 +196,18 @@ export class LaserDestruction {
       return
     }
     const energy = Math.min(1, (speed / 55) ** 2)
-    this.punch(target, point, inward, normal, 'impact', speed, impactRadius(speed), .65 + energy * 1.8)
+    this.punch(target, point, inward, normal, 'impact', speed, impactRadius(speed), .65 + energy * 1.8, floorY)
   }
 
   private punch(target: Destructible | Chunk, point: THREE.Vector3, direction: THREE.Vector3, normal: THREE.Vector3,
-    tool: 'pressure' | 'impact' | 'flight', speed: number, radius: number, depth: number) {
+    tool: 'pressure' | 'impact' | 'flight', speed: number, radius: number, depth: number, floorY?: number) {
     const owner = 'owner' in target ? target.owner : target
     this.touch(owner)
-    if (this.deferUntilHot(owner, () => this.punch(target, point, direction, normal, tool, speed, radius, depth))) return
+    if (this.deferUntilHot(owner, () => this.punch(target, point, direction, normal, tool, speed, radius, depth, floorY))) return
     if (this.burns.length >= MAX_BURNS) return
     if (this.burns.some(b => b.tool === tool && b.owner === owner &&
       b.worldPoint.distanceToSquared(point) < (tool === 'flight' ? .01 : .25) && b.worldNormal.dot(normal) > .5)) return
-    const burn: Burn = { owner, target, tool, speed, radius, depth, elapsed: 0, duration: 0, dirty: true,
+    const burn: Burn = { owner, target, tool, speed, radius, depth, floorY, elapsed: 0, duration: 0, dirty: true,
       point: new THREE.Vector3(), direction: new THREE.Vector3(), normal: new THREE.Vector3(),
       worldPoint: point.clone(), worldDirection: direction.clone(), worldNormal: normal.clone().normalize() }
     this.attachBurn(burn, target)
@@ -383,10 +387,17 @@ export class LaserDestruction {
     this.dust(point, normal, speed)
   }
 
+  private fractureParts(owner: Destructible) {
+    if (!owner.parts.some(part => part.fractureParts)) return owner.parts
+    return owner.parts.flatMap(part => part.fractureParts?.map(({ geometry, matrix }) => ({
+      geometry, matrix: part.matrix.clone().multiply(matrix), color: part.color, structural: part.structural,
+    })) ?? [part])
+  }
+
   private sourceSolids(owner: Destructible) {
     owner.transform?.updateWorldMatrix(true, false)
     const pose = owner.transform?.matrixWorld ?? new THREE.Matrix4()
-    return owner.parts.map(part => laserSolid(part.geometry, pose.clone().multiply(part.matrix), part.color, part.structural))
+    return this.fractureParts(owner).map(part => laserSolid(part.geometry, pose.clone().multiply(part.matrix), part.color, part.structural))
   }
 
   private startCarve(owner: Destructible) {
@@ -405,7 +416,13 @@ export class LaserDestruction {
         if (chunk && burn.tool !== 'flight' && burn.target !== chunk) return []
         const point = burn.worldPoint.clone(), direction = burn.worldDirection.clone()
         const surfaceNormal = burn.duration > 0 ? burn.worldNormal.clone() : undefined
+        // The worker cuts moving fragments in body-local coordinates.
+        const floor = burn.floorY === undefined ? undefined : new THREE.Plane(new THREE.Vector3(0, -1, 0), burn.floorY)
         if (inverse && body) {
+          if (floor) {
+            floor.constant -= body.translation().y
+            floor.normal.applyQuaternion(inverse)
+          }
           point.sub(body.translation()).applyQuaternion(inverse)
           direction.applyQuaternion(inverse)
           surfaceNormal?.applyQuaternion(inverse)
@@ -415,12 +432,13 @@ export class LaserDestruction {
           sweep.closestPointToPoint(localCenter, true, closest)
           if (closest.distanceTo(localCenter) > localRadius + burn.radius! + .08) return []
         }
-        return [{ point, direction, radius: burn.radius, depth: burn.depth, surfaceNormal, tool: burn.tool, speed: burn.speed }]
+        return [{ point, direction, radius: burn.radius, depth: burn.depth, surfaceNormal, floor, tool: burn.tool, speed: burn.speed }]
       })
       if (!shots.length) return []
       const solids = chunk?.solids ?? []
       return [{ chunk, solids, input: { solids, connections: chunk?.connections, shots,
-        kind: owner.kind, moving: !!body, visible: !!chunk?.mesh.parent } as CarveInput }]
+        heatMarks: shots.some(s => s.tool === 'heat') ? chunk?.heatMarks : undefined,
+        kind: owner.kind, supportLength: owner.supportLength, moving: !!body, visible: !!chunk?.mesh.parent } as CarveInput }]
     })
     if (!sources.length) {
       this.burns = this.burns.filter(burn => !burns.includes(burn))
@@ -438,7 +456,7 @@ export class LaserDestruction {
       const templates = new Map<THREE.BufferGeometry, Float32Array>()
       owner.transform?.updateWorldMatrix(true, false)
       const pose = owner.transform?.matrixWorld ?? new THREE.Matrix4()
-      sources[0].input.parts = owner.parts.map(part => {
+      sources[0].input.parts = this.fractureParts(owner).map(part => {
         let positions = templates.get(part.geometry)
         if (!positions) {
           const source = part.geometry.getAttribute('position')
@@ -526,6 +544,12 @@ export class LaserDestruction {
       const { solids, connections, prepared } = replacement
       const chunk = source.chunk ?? this.activate(job.owner, source.solids)!
       chunk.connections = connections
+      for (const sample of source.input.shots) {
+        if (sample.tool === 'heat' && sample.surfaceNormal) {
+          chunk.heatMarks ??= []
+          chunk.heatMarks.push({ point: sample.point, normal: sample.surfaceNormal })
+        }
+      }
       const shot = source.input.shots.reduce((a, b) => (a.speed ?? 0) > (b.speed ?? 0) ? a : b)
       const contact = shot.point.clone()
       const direction = shot.direction.clone()
@@ -672,17 +696,24 @@ export class LaserDestruction {
       if (next) { this.attachBurn(burn, next); return true }
       return false
     }
-    // A previous melt may replace the collider or detach the burning section.
+    // A previous melt may remove the center while the rim still touches the wall.
+    let overlap: Chunk | undefined
     for (const chunk of this.chunks) {
       if (chunk.owner !== burn.owner) continue
       const point = burn.worldPoint.clone()
       if (chunk.body) point.sub(chunk.body.translation()).applyQuaternion(new THREE.Quaternion().copy(chunk.body.rotation()).invert())
-      if (!chunk.solids.some(cell => cell.bounds.distanceToPoint(point) <= .03
-        && cell.planes.every(plane => plane.distanceToPoint(point) <= .03))) continue
-      this.attachBurn(burn, chunk)
-      return true
+      if (chunk.solids.some(cell => cell.bounds.distanceToPoint(point) <= .03
+        && cell.planes.every(plane => plane.distanceToPoint(point) <= .03))) {
+        this.attachBurn(burn, chunk)
+        return true
+      }
+      if (!overlap && burn.tool === 'heat' && chunk.heatMarks?.some(mark =>
+        point.distanceToSquared(mark.point) <= BUILDING_LASER_RADIUS ** 2)
+        && chunk.solids.some(cell => cell.bounds.distanceToPoint(point) <= BUILDING_LASER_RADIUS
+          && cell.planes.every(plane => plane.distanceToPoint(point) <= BUILDING_LASER_RADIUS))) overlap = chunk
     }
-    return false
+    if (overlap) this.attachBurn(burn, overlap)
+    return !!overlap
   }
 
   private drawBurn(index: number, burn: Burn) {
@@ -971,7 +1002,7 @@ export class LaserDestruction {
     if (!groups) {
       const point = contact.clone().sub(position).applyQuaternion(rotation.clone().invert())
       const result = groupMaterial({ solids, connections: chunk.connections, kind: chunk.owner.kind,
-        moving: !!chunk.body, visible: !!chunk.mesh.parent, shots: [],
+        supportLength: chunk.owner.supportLength, moving: !!chunk.body, visible: !!chunk.mesh.parent, shots: [],
         fragmentLimit: MAX_BUILDING_FRAGMENTS - this.chunks.filter(piece => piece.owner === chunk.owner).length + 1,
       }, [point])
       groups = result.groups
@@ -1043,6 +1074,12 @@ export class LaserDestruction {
         // Store the new cells in the body's local frame for subsequent cuts.
         next.solids = prepared?.localSolids[groupIndex] ?? cells.map(cell => translatedSolid(cell, center.clone().negate()))
         mesh.position.copy(worldCenter); mesh.quaternion.copy(rotation)
+      }
+      // Keep cut centers in the same local frame as the surviving wall.
+      if (chunk.heatMarks) {
+        const bounds = cells.reduce((box, cell) => box.union(cell.bounds), new THREE.Box3())
+        next.heatMarks = chunk.heatMarks.filter(mark => bounds.distanceToPoint(mark.point) <= heatBridgeReach(BUILDING_LASER_RADIUS))
+          .map(mark => ({ point: new THREE.Vector3().copy(mark.point).sub(center), normal: mark.normal }))
       }
       // Translation preserves contact; transfer the graph into the new local frame.
       if (prepared) next.connections = prepared.connections[groupIndex]
@@ -1174,7 +1211,8 @@ export class LaserDestruction {
         this.debrisBounds.copy(chunk.mesh.geometry.boundingBox!).applyMatrix4(chunk.mesh.matrixWorld)
         distant = this.debrisBounds.distanceToPoint(character) > DEBRIS_DISTANCE
       }
-      if (chunk.debrisAge >= DEBRIS_LIFETIME || distant) expired.add(chunk)
+      const lifetime = chunk.owner.kind === 'building' ? BUILDING_DEBRIS_LIFETIME : DEBRIS_LIFETIME
+      if (chunk.debrisAge >= lifetime || distant) expired.add(chunk)
     }
     const debris = this.chunks.length > MAX_DEBRIS ? this.chunks.filter(chunk => chunk.body && !expired.has(chunk)) : []
     if (debris.length > MAX_DEBRIS) {

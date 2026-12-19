@@ -1,3 +1,4 @@
+import { armScale, legScale } from './Proportions'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { bootLeather } from './BootLeather'
@@ -123,8 +124,9 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   const damagedTrim: THREE.Object3D[] = []
   for (const sign of [-1, 1]) {
     const side = sign < 0 ? 'right' : 'left'
-    line('abdomen', gold, [[sign * .207, .15, .06], [sign * .175, .08, .10],
+    const piping = line('abdomen', gold, [[sign * .207, .15, .06], [sign * .175, .08, .10],
       [sign * .172, -.03, .10], [sign * .19, -.16, .09]], .009, 'gold-suit-piping')
+    piping.scale.y = .75
     add('head', earGeometry(sign), ear, 0,0,0,'ear')
     const brow = new THREE.Shape([[.014,.042],[.045,.04],[.103,.054],[.123,.052],
       [.105,.065],[.081,.065],[.044,.053]].map(([x,y])=>new THREE.Vector2(x*sign,y)))
@@ -144,10 +146,17 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       [.078,-.186],[.083,-.16],[.086,-.072],[.115,.043],[.122,.121],[.117,.151],[0,.162]], .93, sign*.044)
     boots.map(shaft, sign, false)
     replace(shin, shaft, boots.material)
+    shaft.scale(1, legScale, 1)
+    parts.get(hand)!.mesh.scale.setScalar(armScale)
     cuffs.push(line(forearm, gold, [[-sign*.076,.05,.077],[0,.015,.099],
       [sign*.085,.039,.056],[sign*.094,.049,-.016]], .008, 'gold-cuff-chevron'))
     const cuff = add(forearm, new THREE.TorusGeometry(.065,.007,6,24), seam, sign*.072,-.186,0,'wrist-hem')
     cuff.rotation.set(Math.PI/2, sign*.37, 0)
+
+    for (const trim of [cuff, cuffs[cuffs.length - 1]]) {
+      trim.position.multiplyScalar(armScale)
+      trim.scale.setScalar(armScale)
+    }
 
     // The curled fingertips wrap under the palm, with the thumb across the index.
     replace(hand, turned([[0,-.082],[.067,-.055],[.077,.006],[.062,.066],[.058,.128],[0,.146]], .83, sign*.25), skin)
@@ -183,13 +192,19 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       [.086,.04,.078],[.098,-.042,.078]],.004,'toe-cap')
     line(foot, redDark, [[0,.175,-.095],[0,.153,-.04],[0,.082,.07],[0,.065,.132]],.0028,'vamp-stitch')
     line(shin, redDark, [[0,-.245,-.067],[0,-.085,-.075],[0,.046,-.108],[0,.14,-.109]],.003,'heel-stitch')
+    for (const trim of parts.get(shin)!.mesh.children) {
+      if (trim instanceof THREE.Mesh) {
+        trim.position.y *= legScale
+        trim.geometry.scale(1, legScale, 1)
+      }
+    }
     ellipsoid('chest', capeRed, sign * .267, .174, -.024, .072, .049, .185, 'cape-shoulder-fold')
     for (let fold = 0; fold < 3; fold++) {
       // Gather the fabric into the clasp, then fan it over each shoulder.
       line('chest', capeRed, [[sign * .258, .180 - fold * .009, .129],
         [sign * (.30 + fold * .027), .225 - fold * .012, .052],
         [sign * (.32 + fold * .041), .233 - fold * .019, -.065],
-        [sign * (.285 + fold * .045), .181 - fold * .007, -.175]],
+        [sign * (.275 + fold * .018), .174 - fold * .007, -.16]],
       .014 - fold * .002, 'cape-gathered-fold')
     }
     const clasp = add('chest', new THREE.CylinderGeometry(.055, .052, .052, 32), gold,
@@ -316,13 +331,38 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     expression[2] = expression[3] = .25 + .64*effort
     expression[4] = expression[5] = .4*(1-effort)
   }
+  // Use the animated surface normals so the rim follows skinning and cloth.
+  const protection = new THREE.Uniform(0)
+  function addRim(material: THREE.MeshStandardMaterial) {
+    const compile = material.onBeforeCompile
+    const key = material.customProgramCacheKey()
+    material.customProgramCacheKey = () => key + '-protection'
+    material.onBeforeCompile = function (shader, renderer) {
+      compile.call(this, shader, renderer)
+      shader.uniforms.uProtection = protection
+      shader.fragmentShader = 'uniform float uProtection;\n' + shader.fragmentShader.replace(
+        '#include <opaque_fragment>', `
+          float rim = 1.0 - clamp(abs(dot(nonPerturbedNormal, normalize(vViewPosition))), 0.0, 1.0);
+          outgoingLight += uProtection * vec3(0.18, 1.7, 3.0) * (0.035 + 2.0 * rim * rim * rim);
+          #include <opaque_fragment>`)
+    }
+  }
+  for (const material of [blue, skin, boots.material, red, capeRed]) addRim(material)
   animateFace(0,0)
   return {
+    protection, addRim,
     animateFace,
     setWear(stage: number) {
       for (const piece of remnants) piece.visible = stage === 5
       body.visible = stage < 5
-      if (!body.visible) damaged ??= dressD100(body,textures)
+      if (!body.visible && !damaged) {
+        damaged = dressD100(body, textures)
+        const materials = new Set<THREE.MeshStandardMaterial>()
+        damaged.traverse(item => {
+          if (item instanceof THREE.Mesh && item.material instanceof THREE.MeshStandardMaterial) materials.add(item.material)
+        })
+        materials.forEach(addRim)
+      }
       if (damaged) damaged.visible = !body.visible
       if (body.visible) wear.setWear(stage)
       boots.setWear(stage)

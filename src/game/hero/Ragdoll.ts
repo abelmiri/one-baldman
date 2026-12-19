@@ -1,3 +1,4 @@
+import { armScale, armX, armY, legY, standingHeight, torsoY } from './Proportions'
 import { FallPhysics } from './FallPhysics'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -18,7 +19,7 @@ type Part = {
   targetRotation: THREE.Quaternion
 }
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
-const STAND_HEIGHT = 1.23
+const STAND_HEIGHT = standingHeight + .04
 const MAX_STEP_HEIGHT = .4
 const RUN_SPEED = 6.40332
 const FLIGHT_BOOST_DURATION = 3.5
@@ -158,13 +159,13 @@ export class Ragdoll {
         mass, '#234db2')
     }
 
-    const pelvis = box('pelvis', 'لگن', point(0, 1.13), v(0.265, 0.17, 0.16), 9, '#234db2')
-    const abdomen = box('abdomen', 'شکم و کمر', point(0, 1.43), v(0.215, 0.135, 0.135), 6, '#234db2')
+    const pelvis = box('pelvis', 'لگن', point(0, torsoY(1.13)), v(0.265, 0.145, 0.16), 9, '#234db2')
+    const abdomen = box('abdomen', 'شکم و کمر', point(0, torsoY(1.43)), v(0.215, 0.103, 0.135), 6, '#234db2')
     const chest = box('chest', 'سینه', point(0, 1.77), v(0.30, 0.20, 0.17), 12, '#234db2')
     const neck = ball('neck', 'گردن', point(0, 2.055), 0.085, 0.8, '#efad87')
     const head = ball('head', 'سر', point(0, 2.295), 0.19, 4, '#efad87')
-    this.spherical(pelvis, abdomen, point(0, 1.30), [0.45, 0.5, 0.35])
-    this.spherical(abdomen, chest, point(0, 1.565), [0.4, 0.5, 0.35])
+    this.spherical(pelvis, abdomen, point(0, torsoY(1.30)), [0.45, 0.5, 0.35])
+    this.spherical(abdomen, chest, point(0, torsoY(1.565)), [0.4, 0.5, 0.35])
     this.spherical(chest, neck, point(0, 1.99), [0.45, 0.55, 0.35])
     this.spherical(neck, head, point(0, 2.12), [1.05, 0.8, 0.5])
 
@@ -172,18 +173,18 @@ export class Ragdoll {
       const side = sign === -1 ? 'right' : 'left'
       const label = sign === -1 ? 'راست' : 'چپ'
       const shoulder = ball(`${side}Shoulder`, `شانهٔ ${label}`, point(sign * 0.385, 1.91), 0.13, 1, '#234db2')
-      const elbow = point(sign * 0.68, 1.48)
-      const wrist = point(sign * 0.82, 1.12)
-      const upperArm = limb(`${side}UpperArm`, `بازوی ${label}`, point(sign * 0.445, 1.86), elbow, 0.112, 2.3)
-      const forearm = limb(`${side}Forearm`, `ساعد ${label}`, elbow, wrist, 0.087, 1.4)
-      const hand = box(`${side}Hand`, `دست و مچ ${label}`, point(sign * 0.85, 0.995, 0.015), v(0.075, 0.10, 0.055), 0.6, '#efad87')
+      const elbow = point(sign * armX(0.68), armY(1.48))
+      const wrist = point(sign * armX(0.82), armY(1.12))
+      const upperArm = limb(`${side}UpperArm`, `بازوی ${label}`, point(sign * 0.445, 1.86), elbow, 0.112 * armScale, 2.3)
+      const forearm = limb(`${side}Forearm`, `ساعد ${label}`, elbow, wrist, 0.087 * armScale, 1.4)
+      const hand = box(`${side}Hand`, `دست و مچ ${label}`, point(sign * armX(0.85), armY(0.995), 0.015), v(0.075, 0.10, 0.055).multiplyScalar(armScale), 0.6, '#efad87')
       this.spherical(chest, shoulder, point(sign * 0.30, 1.91), [2.8, 1.3, 1.5])
       this.hinge(shoulder, upperArm, point(sign * 0.445, 1.86), v(0, 0, sign), -0.35, 1.65)
       this.hinge(upperArm, forearm, elbow, v(1, 0, 0), -2.5, 0.08)
       this.spherical(forearm, hand, wrist, [0.9, 0.55, 0.6])
 
-      const hip = point(sign * 0.17, 1.055)
-      const knee = point(sign * 0.205, 0.60)
+      const hip = point(sign * 0.17, legY(1.055))
+      const knee = point(sign * 0.205, legY(0.60))
       const anklePoint = point(sign * 0.225, 0.15)
       const thigh = limb(`${side}Thigh`, `ران ${label}`, hip, knee, 0.135, 5.5)
       const shin = limb(`${side}Shin`, `ساق ${label}`, knee, anklePoint, 0.10, 3)
@@ -337,10 +338,17 @@ export class Ragdoll {
   configureImpactPassThrough(filter: (collider: RAPIER.Collider, speed: number) => boolean) {
     this.impactPassThrough = filter
   }
+  get protectedFloor() {
+    return this.collisionProtected && !this.airborne ? this.groundHeight : undefined
+  }
+
   get isCollisionProtected() { return this.collisionProtected }
   get isRecovering() { return this.recovery !== null }
 
-  setCollisionProtection(enabled: boolean) { this.collisionProtected = enabled && !this.released }
+  setCollisionProtection(enabled: boolean) {
+    this.collisionProtected = enabled && !this.released
+    this.appearance.protection.value = Number(this.collisionProtected)
+  }
   get altitude() {
     return Math.max(0, this.parts.get('pelvis')!.body.translation().y - STAND_HEIGHT)
   }
@@ -370,7 +378,7 @@ export class Ragdoll {
 
   release() {
     if (this.released) return
-    this.collisionProtected = false
+    this.setCollisionProtection(false)
     this.breakingFlight = false
     this.recovery = null
     this.setStanding(false)
@@ -952,14 +960,16 @@ export class Ragdoll {
         const hit = this.world.castShape(collider.translation(), collider.rotation(), this.velocity,
           collider.shape, 0, dt, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
           undefined, undefined, undefined, other => this.isGroundCollider(other) && filter(other))
-        if (hit && !this.isSupportContact(hit.normal1)
-          && !(id.endsWith('Foot') && this.isFootSupport(hit.collider, collider))
-          && !(this.isLowerLeg(id) && this.isWalkableStep(hit.collider, hit.witness1, hit.normal1))) {
-          this.impactVelocity.copy(this.velocity)
-          const obstacle = hit.collider.parent()
-          if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(hit.witness1))
-          onContact(hit.collider, hit.witness1, hit.normal1, Math.max(0, -this.impactVelocity.dot(hit.normal1)))
-        }
+        if (!hit) continue
+        // During recovery the contact height decides what to clear, including
+        // upward-facing ledges that would normally count as walkable support.
+        if (this.protectedFloor === undefined && (this.isSupportContact(hit.normal1)
+          || (id.endsWith('Foot') && this.isFootSupport(hit.collider, collider))
+          || (this.isLowerLeg(id) && this.isWalkableStep(hit.collider, hit.witness1, hit.normal1)))) continue
+        this.impactVelocity.copy(this.velocity)
+        const obstacle = hit.collider.parent()
+        if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(hit.witness1))
+        onContact(hit.collider, hit.witness1, hit.normal1, Math.max(0, -this.impactVelocity.dot(hit.normal1)))
       }
     }
   }
@@ -991,6 +1001,7 @@ export class Ragdoll {
 
   // Run after world.step as well: a moving car can hit an idle character.
   checkForImpact(onContact?: ContactHandler) {
+    const clearing = this.protectedFloor !== undefined
     const canRelease = this.standing && !this.released && !this.recovery && !this.collisionProtected
     let impact = false
     let strongest = 0
@@ -1000,13 +1011,13 @@ export class Ragdoll {
       this.world.contactPairsWith(collider, other => {
         if (!this.isGroundCollider(other) || (this.breakingFlight && this.flightBuilding?.(other))) return
         const obstacle = other.parent()
-        const footSupport = this.standing && id.endsWith('Foot') && this.isFootSupport(other, collider)
+        const footSupport = !clearing && this.standing && id.endsWith('Foot') && this.isFootSupport(other, collider)
         this.world.contactPair(collider, other, (manifold, flipped) => {
           this.contactNormal.copy(manifold.normal()).multiplyScalar(flipped ? 1 : -1)
           if (this.fall && this.contactNormal.y > .5 && manifold.numContacts()) this.fall.supported = true
           // The same upward normal is ordinary support when walking and a
           // real impact when a free body lands on a rooftop.
-          if (this.standing && (footSupport || this.isSupportContact(this.contactNormal))) return
+          if (!clearing && this.standing && (footSupport || this.isSupportContact(this.contactNormal))) return
           let deepest = -1, distance = .001
           for (let j = 0; j < manifold.numContacts(); j++) {
             const separation = manifold.contactDist(j)
@@ -1016,12 +1027,12 @@ export class Ragdoll {
           const local = flipped ? manifold.localContactPoint1(deepest) : manifold.localContactPoint2(deepest)
           if (!local) return
           this.contactPoint.copy(local).applyQuaternion(this.q1.copy(other.rotation())).add(other.translation())
-          if (this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal)) return
+          if (!clearing && this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal)) return
           this.impactVelocity.copy(previousVelocity)
           if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(this.contactPoint))
           const closing = Math.max(0, -this.impactVelocity.dot(this.contactNormal))
           // A trailing boot can brush the lip of a roof as it moves away.
-          if (closing <= .001 && this.isLowerLeg(id)) return
+          if (!clearing && closing <= .001 && this.isLowerLeg(id)) return
           onContact?.(other, this.contactPoint, this.contactNormal, closing)
           if (this.standing && this.impactPassThrough?.(other, Math.max(this.impactVelocity.length(),
             Math.hypot(this.moveVelocity.length(), this.verticalVelocity)))) return

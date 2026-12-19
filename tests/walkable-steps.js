@@ -5,6 +5,8 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
+    const { standingHeight } = await import('/src/game/hero/Proportions.ts');
+    const pelvisOnGround = standingHeight + .04;
     const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
     const assert = (value, message) => { if (!value) throw Error(message) };
     const fixture = (height, protectedControl = false, roof = 0) => {
@@ -42,7 +44,7 @@ async page => {
         const position = f.hero.parts.get('pelvis').body.translation();
         assert(position.z > 3.5, `character did not walk onto step ${height}`);
         assert(highest > 1.18 + height - .04, `character passed through step instead of climbing: ${JSON.stringify({height, protectedControl, roof, highest, position, ground:f.hero.groundHeight})}`);
-        assert(Math.abs(position.y - roof - height - 1.23) < .1, `character is not supported on top of step ${height}`);
+        assert(Math.abs(position.y - roof - height - pelvisOnGround) < .1, `character is not supported on top of step ${height}`);
         for (let i = 0; i < 90; i++) f.step(0);
         assert(f.damage === 0, `walking/standing damaged the step ${height}: ${f.damage}`);
         assert(f.impacts === 0, 'walkable step emitted a collision impact');

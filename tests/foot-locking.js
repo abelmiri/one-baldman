@@ -6,6 +6,8 @@ async page => {
   return page.evaluate(async () => {
     const T = await import('/node_modules/.vite/deps/three.js');
     const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js');
+    const { standingHeight } = await import('/src/game/hero/Proportions.ts');
+    const pelvisOnGround = standingHeight + .04;
     const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts');
     const assert = (condition, message) => { if (!condition) throw Error(message) };
     const up = new T.Vector3(0, 1, 0);
@@ -132,7 +134,7 @@ async page => {
       ride.step();
       assert(ride.hero.animation.feet.every(foot => foot.state !== 'stance'), 'a removed platform retained a foot lock');
       for (let i = 0; i < 90; i++) ride.step();
-      assert(ride.hero.flightState === 'grounded' && ride.pelvis.translation().y < 1.3, 'hero did not land after platform removal');
+      assert(ride.hero.flightState === 'grounded' && Math.abs(ride.pelvis.translation().y - pelvisOnGround) < .07, 'hero did not land after platform removal');
     } finally { ride.dispose() }
 
     const ledge = fixture(60, { elevated: true });
@@ -145,10 +147,28 @@ async page => {
         falling = true;
         assert(ledge.hero.animation.feet.every(foot => foot.state === 'airborne'), 'ledge fall kept a foot planted');
       }
-      assert(falling && ledge.hero.flightState === 'grounded' && ledge.pelvis.translation().y < 1.3,
+      assert(falling && ledge.hero.flightState === 'grounded' && Math.abs(ledge.pelvis.translation().y - pelvisOnGround) < .07,
         'hero did not fall from the ledge and recover on the ground');
     } finally { ledge.dispose(); }
 
-    return { passed: true, tracks, turnSlip, movingPlatform: true, ledgeFall: true };
+    const fall = fixture(60);
+    try {
+      fall.step();
+      fall.hero.release();
+      for (let i = 0; i < 150; i++) {
+        fall.hero.step(1 / 60);
+        fall.world.step();
+      }
+      fall.hero.regainControl();
+      assert(fall.hero.isRecovering, 'fall skipped the get-up sequence');
+      for (let i = 0; i < 190 && fall.hero.isRecovering; i++) fall.step();
+      assert(fall.hero.flightState === 'grounded', 'get-up did not finish');
+      for (let i = 0; i < 30; i++) {
+        fall.step();
+        assert(Math.abs(fall.pelvis.translation().y - pelvisOnGround) < .07, 'pelvis jumped after get-up');
+      }
+    } finally { fall.dispose(); }
+
+    return { passed: true, tracks, turnSlip, movingPlatform: true, ledgeFall: true, getUp: true };
   });
 }

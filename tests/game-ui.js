@@ -49,6 +49,15 @@ async page => {
     await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     const released=await mobile.evaluate(()=>!uiLab.touchFlight&&!uiLab.touchRunning&&uiLab.touchDirections.size===0);
     assert(released,'touch controls remained held');
+    const pad=await center(mobile.locator('.touch-movement'));
+    const drag=(type,x,y)=>client.send('Input.dispatchTouchEvent',{type,touchPoints:[{id:6,x:pad.x+x,y:pad.y+y}]});
+    await drag('touchStart',0,0);
+    await drag('touchMove',45,-45);
+    await mobile.waitForFunction(()=>uiLab.touchDirections.has('forward')&&uiLab.touchDirections.has('right'));
+    await drag('touchMove',-90,0);
+    await mobile.waitForFunction(()=>uiLab.touchDirections.size===1&&uiLab.touchDirections.has('left'));
+    await client.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+    await mobile.waitForFunction(()=>!uiLab.touchDirections.size);
     const laser=await center(mobile.getByRole('button',{name:'لیزر چشم؛ نگه دارید'}));
     await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:4,...laser}]});
     await mobile.waitForFunction(()=>uiLab.touchLaser&&uiLab.heatVision.group.visible);
@@ -84,6 +93,17 @@ async page => {
     assert(await mobile.evaluate(() => uiLab.cameraView === 'city' && !uiLab.touchFlight && !uiLab.touchDirections.size),'city view retained character input');
     await back.tap();
     await mobile.getByRole('button',{name:'باز کردن نقشهٔ شهر'}).waitFor();
+    for(const [width,height] of [[320,568],[568,320],[768,1024],[1180,820]]) {
+      await mobile.setViewportSize({width,height});
+      const targets=await mobile.locator('.flight-controls button,.radar,.touch-movement,.game-brand,.menu-trigger,.flight-instruments')
+        .evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().toJSON()));
+      targets.forEach((a,i)=>{
+        assert(a.left>=0&&a.top>=0&&a.right<=width&&a.bottom<=height,'clipped control at '+width);
+        for(const b of targets.slice(i+1)) {
+          assert(a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top,'overlap at '+width+': '+JSON.stringify([a,b]));
+        }
+      });
+    }
     assert(errors.length===0,'browser errors: '+errors.join('; '));
     return {passed:true,loadingBeforeEngine:true,startArtwork:true,multitouch:held,touchReleased:released,touchLaser:true,touchLandingReleasesInput:true,touchReleaseRecovery:true,pause:true,focusTrap:true,landscapeTargets:sizes,map:true,errors};
   } finally {

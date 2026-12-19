@@ -8,9 +8,12 @@ export type Damage = {
   radius?: number
   depth?: number
   surfaceNormal?: THREE.Vector3
+  floor?: THREE.Plane
   tool?: 'impact' | 'flight' | 'heat' | 'pressure'
   speed?: number
 }
+
+export type HeatMark = { point: THREE.Vector3; normal: THREE.Vector3 }
 
 export const FLIGHT_RADIUS = 2.4
 export function impactRadius(speed: number) {
@@ -21,27 +24,60 @@ export function impactRadius(speed: number) {
 const fracture = new THREE.Color('#88776a')
 const EPS = 1e-6
 
+// The two radii account for one diameter. Allow another diameter of intact wall.
+export function heatBridgeReach(radius: number) {
+  return 4 * radius
+}
+
 /** Merge adjacent samples of a straight cut into one swept volume. */
-function strokes(shots: Damage[]) {
+function strokes(shots: Damage[], history: HeatMark[]) {
   const paths: { shot: Damage; end: THREE.Vector3; tangent?: THREE.Vector3 }[] = []
+  const heat = new Map<Damage, typeof paths[number]>()
   for (const shot of shots) {
     if (shot.tool === 'heat' || shot.tool === 'impact') {
+      const radius = shot.radius ?? .22
+      const reach = shot.tool === 'heat' ? heatBridgeReach(radius) : 2 * radius
       const match = paths.find(path => {
         const first = path.shot
         if (first.tool !== shot.tool || first.radius !== shot.radius || first.depth !== shot.depth) return false
+        if (first.floor?.constant !== shot.floor?.constant) return false
         const normal = first.surfaceNormal ?? first.direction
         if (normal.dot(shot.surfaceNormal ?? shot.direction) < .999) return false
         const step = shot.point.clone().sub(path.end)
         const travel = shot.point.clone().sub(first.point)
-        if (step.lengthSq() > ((shot.radius ?? .22) * 2) ** 2 || Math.abs(travel.dot(normal)) > .015) return false
+        if (step.lengthSq() > reach ** 2 + EPS || Math.abs(travel.dot(normal)) > .015) return false
         if (path.tangent && travel.cross(path.tangent).lengthSq() > .0025) return false
         if (path.tangent && path.tangent.dot(step.normalize()) < .997) return false
         if (step.lengthSq() > EPS) path.tangent ??= step.normalize()
         return true
       })
-      if (match) { match.end = shot.point; continue }
+      if (match) {
+        match.end = shot.point
+        if (shot.tool === 'heat') heat.set(shot, match)
+        continue
+      }
     }
-    paths.push({ shot, end: shot.point })
+    const path = { shot, end: shot.point }
+    paths.push(path)
+    if (shot.tool === 'heat') heat.set(shot, path)
+  }
+  // Straight strokes already cover their own samples. Bridge other nearby
+  // strokes and earlier melts only on the same exposed plane.
+  for (const [shot, path] of heat) {
+    const normal = shot.surfaceNormal ?? shot.direction
+    const reach = heatBridgeReach(shot.radius ?? .22)
+    const bridge = (point: THREE.Vector3Like, face: THREE.Vector3Like) => {
+      const d2 = shot.point.distanceToSquared(point)
+      if (d2 < EPS || d2 > reach ** 2 + EPS || normal.dot(face) < .999) return
+      const tangent = new THREE.Vector3().subVectors(point, shot.point)
+      if (Math.abs(tangent.dot(normal)) > .015) return
+      paths.push({ shot, end: new THREE.Vector3().copy(point), tangent: tangent.normalize() })
+    }
+    for (const mark of history) bridge(mark.point, mark.normal)
+    for (const [other, otherPath] of heat) {
+      if (other === shot) break
+      if (otherPath !== path) bridge(other.point, other.surfaceNormal ?? other.direction)
+    }
   }
   return paths
 }
@@ -74,6 +110,8 @@ function volume({ shot, end, tangent }: ReturnType<typeof strokes>[number]) {
       bound(u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v, Math.sin(angle)), radius)
     }
   }
+  // Structured cloning strips the plane prototype on the way to the worker.
+  if (shot.floor) planes.push(new THREE.Plane().copy(shot.floor))
   return planes
 }
 
@@ -83,9 +121,21 @@ function outside(cell: LaserSolid, plane: THREE.Plane) {
     + n.z * (n.z < 0 ? max.z : min.z) + plane.constant >= -EPS
 }
 
-export function fractureMaterial(solids: LaserSolid[], shots: Damage[]) {
+function matchesSurface(cell: LaserSolid, point: THREE.Vector3, normal: THREE.Vector3, heat: boolean) {
+  // At a roof ridge Rapier can return a normal between the two slopes.
+  let nearbySlopes = 0
+  for (const plane of cell.planes) {
+    if (Math.abs(plane.distanceToPoint(point)) > .07) continue
+    const alignment = plane.normal.dot(normal)
+    if (alignment > .9) return true
+    if (heat && alignment > .8 && ++nearbySlopes === 2) return true
+  }
+  return false
+}
+
+export function fractureMaterial(solids: LaserSolid[], shots: Damage[], history: HeatMark[] = []) {
   const ejected: LaserSolid[] = []
-  for (const path of strokes(shots)) {
+  for (const path of strokes(shots, history)) {
     const { surfaceNormal, point, tool, speed = 0 } = path.shot
     const planes = volume(path)
     const trimPlanes = planes.slice()
@@ -98,8 +148,8 @@ export function fractureMaterial(solids: LaserSolid[], shots: Damage[]) {
     const remaining: LaserSolid[] = []
     for (const cell of solids) {
       const cutter = cell.structural ? planes : trimPlanes
-      if (cutter.some(plane => outside(cell, plane)) || (cell.structural && surfaceNormal && !cell.planes.some(plane =>
-        plane.normal.dot(surfaceNormal) > .9 && Math.abs(plane.distanceToPoint(point)) <= .07))) {
+      if (cutter.some(plane => outside(cell, plane)) || (cell.structural && surfaceNormal
+        && !matchesSurface(cell, point, surfaceNormal, tool === 'heat'))) {
         remaining.push(cell)
         continue
       }

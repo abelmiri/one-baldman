@@ -39,6 +39,21 @@ async page => {
       throw Error('carving worker did not finish');
     };
     try {
+      // Compare a single fast sweep with many small turns on the same flat face.
+      for (const steps of [1, 45]) {
+        const marks = [];
+        const record = { updateBurns() {}, ignite(_, point) {
+          if (!marks.some(x => Math.abs(x - point.x) < .01)) marks.push(point.x);
+        } };
+        for (let i = 0; i <= steps; i++) {
+          camera.position.set(0, 2, -15);
+          camera.lookAt(-1.7 + 3.4 * i / steps, 2, -2);
+          heat.update(1 / 120, true, head, camera, world, record);
+        }
+        assert(marks.length === 7 && marks.every((x, i) => Math.abs(x - (-1.7 + i * .55)) < .01),
+          `uneven sweep in ${steps} steps: ${marks}`);
+        heat.stop();
+      }
       aim(0);
       frame();
       assert(!building.damaged && original.isValid(), 'first contact removed building material');
@@ -61,7 +76,7 @@ async page => {
       renderer.render(scene, camera);
       renderer.readRenderTargetPixels(renderTarget, 64, 64, 1, 1, pixel);
       assert(pixel[0] > pixel[1] * 2, 'red burn disappeared visually when the beams stopped');
-      const secondPoint = new T.Vector3(1.1, 2, -2);
+      const secondPoint = new T.Vector3(1.4, 2, -2);
       destruction.ignite(original, secondPoint, axis, firstNormal);
       assert(destruction.burns.length === 2 && first.worldPoint.distanceTo(firstPoint) < 1e-8, 'new aim moved or reset the old burning point');
       // Repeated contact does not postpone the first fuse.
@@ -91,17 +106,28 @@ async page => {
       assert(building.damaged && !original.isValid(), 'first point did not melt autonomously at 1.5 seconds');
       const ray = x => world.castRay(new R.Ray({ x, y: 2, z: -5 }, axis), 3.5, true);
       assert(!ray(firstPoint.x), 'autonomous melt left a solid collider at the first point');
-      assert(!ray(firstPoint.x + .30), 'beam did not carve beyond the old .22 building radius');
+      assert(!ray(firstPoint.x + .52), 'beam did not carve beyond the old .4 building radius');
       const back = world.castRay(new R.Ray({ x: firstPoint.x, y: 2, z: -5 }, axis), 10, true);
-      assert(back?.timeOfImpact > 3.5, 'laser drilled through the depth of the wall');
-      assert(ray(1.1), 'second point melted before its own fuse expired');
-      assert(ray(.55), 'separate fuses carved unheated material between them');
+      assert(Math.abs(back?.timeOfImpact - 4.24) < .02, 'laser did not cut 1.24 m deep');
+      assert(ray(1.4), 'second point melted before its own fuse expired');
+      assert(ray(.7), 'separate fuses carved unheated material between them');
       assert(destruction.burns.length === 1, 'later fuse was lost when earlier melt replaced its collider');
       for (let i = 0; i < 30; i++) heat.update(1 / 60, false, head, camera, world, destruction);
       await settle();
       world.step();
-      assert(!ray(1.1) && ray(.55), 'later fuse did not melt independently or cut across cold material');
+      assert(!ray(1.4) && !ray(.7), 'narrow strip remained after the second melt');
       assert(destruction.burns.length === 0 && destruction.burnMarks.count === 0, 'completed burns retained their marks');
+
+      // Exactly one diameter apart, committed by different worker jobs.
+      const diameter = 2 * first.radius;
+      const edgeProbe = () => world.castRay(new R.Ray({ x: -diameter / 2, y: 1.6, z: -5 }, axis), 4, true);
+      assert(edgeProbe(), 'first point unexpectedly removed the bridge probe');
+      const wall = destruction.chunks.find(chunk => chunk.owner === building && chunk.colliders.length);
+      destruction.ignite(wall.colliders[0], new T.Vector3(-diameter, 2, -2), axis, firstNormal);
+      destruction.updateBurns(1.5);
+      await settle();
+      world.step();
+      assert(!edgeProbe(), 'separate melts at one diameter left material between the cuts');
 
       // A previous melt can release a still-burning section. Keep its fuse on the material.
       const floating = destruction.create('building');
@@ -124,7 +150,7 @@ async page => {
       await settle();
       assert(destruction.burns.length === 0, 'moving fragment burn did not expire');
       const remaining = destruction.chunks.find(chunk => chunk.colliders.length);
-      destruction.ignite(remaining.colliders[0], new T.Vector3(-1, 2, -2), axis, firstNormal);
+      destruction.ignite(remaining.colliders[0], new T.Vector3(-1, 3.3, -2), axis, firstNormal);
       heat.stop();
       assert(destruction.burns.length === 1 && !heat.group.visible, 'stopping beams canceled a pending melt');
       destruction.updateBurns(1);
@@ -133,7 +159,7 @@ async page => {
       destruction.updateBurns(.5);
       await settle();
       world.step();
-      assert(destruction.burns.length === 0 && !ray(-1), 'a stale worker snapshot lost or stalled a pending burn');
+      assert(destruction.burns.length === 0 && !world.castRay(new R.Ray({ x: -1, y: 3.3, z: -5 }, axis), 3.5, true), 'a stale worker snapshot lost or stalled a pending burn');
       const latest = destruction.chunks.find(chunk => chunk.owner === building && chunk.colliders.length);
       destruction.ignite(latest.colliders[0], new T.Vector3(0, 3, -2), axis, firstNormal);
       destruction.updateBurns(1);
@@ -146,7 +172,7 @@ async page => {
       assert(!destruction.carveJob && !destruction.carveWorker, 'world reset retained a worker or stale result');
       assert(!building.damaged, 'old burn damaged the replacement world');
       replacement.free();
-      return { passed: true, immediateRed: true, autonomousDelaySeconds: 1.5, releaseKeepsBurning: true, independentFuses: true, coldGapsPreserved: true, followsFragments: true, resetClearsBurns: true };
+      return { passed: true, immediateRed: true, autonomousDelaySeconds: 1.5, releaseKeepsBurning: true, independentFuses: true, narrowGapsRemoved: true, followsFragments: true, resetClearsBurns: true };
 
     } finally {
       renderer.dispose(); renderer.forceContextLoss(); renderTarget.dispose(); surfaceMaterial.dispose();

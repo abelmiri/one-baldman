@@ -71,7 +71,8 @@ async page => {
             const contactHit = world.castRay(new R.Ray({ x: 9, y: 2, z: -5 }, { x: 0, y: 0, z: 1 }), 10, true);
             assert(contactHit && contactHit.timeOfImpact > 3.5, 'prioritized contact did not damage its point');
             const melt = world.castRay(new R.Ray({ x: 11.5, y: 2, z: -5 }, { x: 0, y: 0, z: 1 }), 10, true);
-            assert(Math.abs(melt?.timeOfImpact - 3.62) < .01, 'preempted melt did not carve just the first .62 m of wall');
+            // The first punch split off a .65 m face layer. Only that exposed layer melts.
+            assert(Math.abs(melt?.timeOfImpact - hit.timeOfImpact) < .01, 'preempted melt did not clear the exposed wall layer');
           }
         } finally { d.dispose(); world.free() }
       }
@@ -102,7 +103,7 @@ async page => {
         assert(contacts === 0 && !d.burns.length && !owner.damaged && wall.isValid(), 'ragdoll collision damaged the wall');
         lab.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX' }));
         assert(lab.impactDestruction && lab.ragdoll.isRecovering, 'second X stopped destructive contacts during recovery');
-        assert(lab.impactDestructionUntil === null, 'three-second window started before the character stood up');
+        assert(lab.impactDestructionUntil === null, 'six-second window started before the character stood up');
         const getUpPoint = new T.Vector3().copy(lab.ragdoll.parts.get('head').body.translation()).add(new T.Vector3(0, 0, .2));
         getUpOwner = d.create('building');
         getUpOwner.parts.push({ geometry: getUpGeometry, matrix: new T.Matrix4().makeTranslation(getUpPoint.x, getUpPoint.y, getUpPoint.z), color: new T.Color('gray') });
@@ -114,11 +115,21 @@ async page => {
         assert(getUpOwner.damaged && lab.ragdoll.isRecovering, `contacting scenery did not break during get-up: ${JSON.stringify({ damaged: getUpOwner.damaged, recovering: lab.ragdoll.isRecovering, released: lab.ragdoll.isReleased, burns: d.burns.length, job: !!d.carveJob })}`);
         assert(!getUpCollider.isValid(), 'get-up contact left the original scenery collider intact');
         assert(owner.damaged, 'get-up contacts did not damage the nearby wall');
-        assert(lab.impactDestructionUntil === null, 'get-up contact prematurely started the three-second timer');
+        assert(lab.impactDestructionUntil === null, 'get-up contact prematurely started the six-second timer');
+        const floor = lab.ragdoll.protectedFloor
+        assert(Number.isFinite(floor) && lab.ragdoll.appearance.protection.value === 1, 'missing recovery protection')
+        lab.destructionContacts.length = 0
+        const seam = new T.Vector3(0, floor, 0)
+        const side = new T.Vector3(1, 0, 0)
+        const surface = d.chunks.find(c => c.owner === owner && c.colliders.length).colliders[0]
+        lab.recordDestructiveContact(surface, seam, side, 55)
+        assert(!lab.destructionContacts.length, 'side hit on a floor seam damaged the floor')
+        lab.recordDestructiveContact(surface, seam.setY(floor + .1), side, 0)
+        assert(lab.destructionContacts.length === 1, 'low wall above the floor was protected')
         const recoveryDeadline = lab.elapsed + 5;
         while (lab.elapsed < recoveryDeadline && lab.impactDestructionUntil === null) lab.step();
         assert(lab.impactDestructionUntil !== null && lab.impactDestruction, 'standing up did not start the destructive contact window');
-        assert(Math.abs(lab.impactDestructionUntil - lab.elapsed - 3) < 1e-6, 'destructive contact window is not three seconds');
+        assert(Math.abs(lab.impactDestructionUntil - lab.elapsed - 6) < 1e-6, 'destructive contact window is not six seconds');
         assert(lab.ragdoll.isCollisionProtected && !lab.ragdoll.isReleased && !lab.ragdoll.isRecovering, 'standing up did not preserve normal control and collision protection');
         await settle(d);
         const protectedPoint = new T.Vector3().copy(lab.ragdoll.parts.get('head').body.translation()).add(new T.Vector3(0, 0, .2));
@@ -140,8 +151,9 @@ async page => {
         assert(protectedContacts > 0, 'protected character did not register contacts');
         await settle(d);
         assert(protectedOwner.damaged && !lab.ragdoll.isReleased, 'protected collision stopped scenery destruction or knocked down the character');
-        // A crash during the three-second window must disable damage while the body is released.
+        // A crash during the six-second window must disable damage while the body is released.
         lab.ragdoll.release();
+        assert(lab.ragdoll.appearance.protection.value === 0, "release left the rim visible")
         const floatingPoint = new T.Vector3().copy(lab.ragdoll.parts.get('head').body.translation()).add(new T.Vector3(0, 0, .2));
         floatingOwner = d.create('building');
         floatingOwner.parts.push({ geometry: getUpGeometry, matrix: new T.Matrix4().makeTranslation(floatingPoint.x, floatingPoint.y, floatingPoint.z), color: new T.Color('gray') });
@@ -154,12 +166,25 @@ async page => {
             lab.world.contactPairsWith(body.collider(j), other => { if (other.handle === floatingCollider.handle) floatingContacts++ });
           assert(lab.destructionContacts.length === 0, 'released body queued damage during the standing timer');
         }
-        assert(floatingContacts > 0 && !floatingOwner.damaged && !d.burns.some(burn => burn.owner === floatingOwner), 'falling during the three-second window damaged scenery');
+        assert(floatingContacts > 0 && !floatingOwner.damaged && !d.burns.some(burn => burn.owner === floatingOwner), 'falling during the six-second window damaged scenery');
         while (lab.elapsed + lab.world.timestep < lab.impactDestructionUntil - 1e-8) lab.step();
-        assert(lab.impactDestruction, 'destructive contacts expired before three seconds');
+        assert(lab.impactDestruction, 'destructive contacts expired before six seconds');
         lab.step();
-        assert(!lab.impactDestruction && lab.impactDestructionUntil === null, 'destructive contacts did not expire after three seconds');
+        assert(!lab.impactDestruction && lab.impactDestructionUntil === null, 'destructive contacts did not expire after six seconds');
         assert(!lab.ragdoll.isCollisionProtected, 'collision protection did not expire');
+        lab.reset();
+        lab.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX' }));
+        lab.step();
+        lab.onKeyDown(new KeyboardEvent('keydown', { code: 'Space' }));
+        const deadline = lab.elapsed + 5;
+        while (lab.elapsed < deadline && lab.impactDestructionUntil === null) lab.step();
+        assert(lab.impactDestructionUntil !== null, 'Space did not restore control');
+        for (const remaining of [5, .05]) {
+          while (lab.elapsed < lab.impactDestructionUntil - remaining) lab.step();
+          assert(lab.ragdoll.isCollisionProtected && lab.ragdoll.appearance.protection.value === 1, 'protection or rim expired early');
+        }
+        while (lab.impactDestructionUntil !== null) lab.step();
+        assert(!lab.ragdoll.isCollisionProtected && !lab.ragdoll.appearance.protection.value, 'rim outlasted protection');
         lab.reset();
         assert(!lab.impactDestruction && lab.destructionContacts.length === 0, 'reset retained destructive contacts');
       } finally {
@@ -169,7 +194,7 @@ async page => {
         if (protectedOwner) d.objects.splice(d.objects.indexOf(protectedOwner), 1);
         wallGeometry.dispose(); getUpGeometry.dispose();
       }
-      return { passed: true, kinds: ['building'], localizedContactDamage: true, noLaserDelay: true, ragdollDoesNotDamage: true, duringGetUp: true, afterStandingSeconds: 3, protectedControl: true, releasedDuringTimerDoesNotDamage: true, reset: true };
+      return { passed: true, kinds: ['building'], localizedContactDamage: true, noLaserDelay: true, ragdollDoesNotDamage: true, duringGetUp: true, afterStandingSeconds: 6, protectedControl: true, releasedDuringTimerDoesNotDamage: true, reset: true };
     } finally {
       geometry.dispose(); lab.update(settings); lab.reset(); lab.previousTime = 0; lab.raf = requestAnimationFrame(lab.frame);
     }

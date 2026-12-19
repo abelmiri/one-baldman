@@ -1,6 +1,6 @@
 export const CITY_SCALE = 2.25
 export const GROUND_HEIGHT = .04 * CITY_SCALE
-const AREA_MULTIPLIER = 2
+const AREA_MULTIPLIER = 4
 const shorelineScale = Math.sqrt(AREA_MULTIPLIER)
 
 export const ISLAND_HALF = 101 * shorelineScale
@@ -24,3 +24,15 @@ export const COASTAL_CONNECTORS = [
   [48, -COASTAL_ROAD_HALF, 48, -INNER_ROAD_HALF],
   [-42, INNER_ROAD_HALF, -42, COASTAL_ROAD_HALF],
 ] as const
+
+export const OUTER_ROAD_HALF = 155
+export const OUTER_ROAD_RADIUS = 40
+export const OUTER_CONNECTORS = [-80, 0, 80].flatMap(offset =>
+  [-1, 1].flatMap(side => {
+    const start = side * COASTAL_ROAD_HALF, end = side * OUTER_ROAD_HALF
+    return [[start, offset, end, offset], [offset, start, offset, end]] as const
+  }))
+
+// Midpoints of the quadratic bends on the southeast diagonal.
+export const BRIDGE_CENTER = SHORE_HALF - SHORE_RADIUS / 4
+export const BRIDGE_JUNCTION = OUTER_ROAD_HALF - OUTER_ROAD_RADIUS / 4

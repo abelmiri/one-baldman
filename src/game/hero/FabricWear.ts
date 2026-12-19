@@ -21,16 +21,11 @@ export class CapeFabric {
     if (CapeFabric.weave) return
     const weave = CapeFabric.weave = new ImageData(512, 512)
     for (let y = 0; y < 512; y++) {
-      const t = y / 511
       for (let x = 0; x < 512; x++) {
-        const u = x / 511
-        const fold = .5 + .5 * Math.cos(9 * Math.PI * u + .56 * Math.sin(u * 15 + t * 4))
-        const cowl = .5 + .5 * Math.cos(t * 51 + 7 * (2 * u - 1) ** 2)
-        const shade = 1 - .38 * fold ** 3 - .52 * cowl ** 3 * Math.exp(-t * 5)
+        // Leave fold shadows to the moving surface and its lighting.
         const index = (y * 512 + x) * 4
-        const ridge = (Math.abs(x % 12 - 6) + y) % 6
-        const damask = Math.cos((Math.abs(x % 40 - 20) - y) * Math.PI / 10)
-        const thread = shade * (136 + 22 * damask + (ridge < 2 ? 42 : ridge === 2 ? -30 : 0) + ((x * 7 + y * 13) % 19))
+        const twill = (x + 2 * y) % 4
+        const thread = 148 + (twill < 2 ? 5 : -5) + ((x * 7 + y * 13 + x * y) % 13)
         weave.data[index] = thread
         weave.data[index + 1] = thread * .81
         weave.data[index + 2] = thread * .78

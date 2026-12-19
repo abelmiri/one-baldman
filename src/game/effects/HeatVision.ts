@@ -4,11 +4,12 @@ import { eyeOrigin } from '../hero/Portrait'
 import type { LaserDestruction } from '../destruction/LaserDestruction'
 
 const RANGE = 250
+const MARK_SPACING = .55
 const QUERY_INTERVAL = 1 / 30
 const isScenery = (collider: RAPIER.Collider) => !!((collider.collisionGroups() >>> 16) & 1)
 type BeamImpact = {
   collider: RAPIER.Collider; point: THREE.Vector3; direction: THREE.Vector3; normal: THREE.Vector3
-  aim: THREE.Vector3; head: THREE.Vector3
+  head: THREE.Vector3
 }
 
 /** Two pooled eye beams. Ray queries stop at the first solid city surface. */
@@ -21,6 +22,7 @@ export class HeatVision {
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 })
   private origin = new THREE.Vector3()
   private direction = new THREE.Vector3()
+  private lastAim = new THREE.Vector3()
   private cameraDirection = new THREE.Vector3()
   private aim = new THREE.Vector3()
   private headPosition = new THREE.Vector3()
@@ -74,20 +76,21 @@ export class HeatVision {
     if (!active || !head || !world) { this.stop(); destruction?.endStroke(); return }
     this.time += dt
     this.queryTime += dt
-    if (this.group.visible && this.queryTime < QUERY_INTERVAL - 1e-8) {
+    camera.getWorldDirection(this.cameraDirection)
+    const turning = this.lastAim.dot(this.cameraDirection) < .99999998
+    if (!turning && this.group.visible && this.queryTime < QUERY_INTERVAL - 1e-8) {
       // Keep the eye end welded to the animated head, including in slow motion.
       for (let i = 0; i < 2; i++) this.positionBeam(i, head)
       return
     }
     this.queryTime = Math.max(0, this.queryTime - QUERY_INTERVAL) % QUERY_INTERVAL
+    if (turning) this.lastAim.copy(this.cameraDirection)
     this.group.visible = true
     camera.getWorldPosition(this.origin)
-    camera.getWorldDirection(this.cameraDirection)
     head.getWorldPosition(this.headPosition)
     for (let i = 0; i < 2; i++) {
       const first = this.firstImpacts[i]
-      if (first && (first.aim.dot(this.cameraDirection) < .999995 || first.head.distanceToSquared(this.headPosition) > .12 ** 2)) {
-        this.trail[i] = first
+      if (first && (turning || first.head.distanceToSquared(this.headPosition) > .12 ** 2)) {
         this.firstImpacts[i] = undefined
       }
     }
@@ -125,30 +128,34 @@ export class HeatVision {
       if (!hit) this.trail[i] = undefined
       if (hit && !first) {
         const contact = { collider: hit.collider, point: impact.position.clone(), direction: this.direction.clone(),
-          normal: new THREE.Vector3().copy(hit.normal), aim: this.cameraDirection.clone(), head: this.headPosition.clone() }
+          normal: new THREE.Vector3().copy(hit.normal), head: this.headPosition.clone() }
         if (hit.collider.containsPoint(this.eyePosition) && contact.normal.dot(this.direction) < 0) contact.normal.negate()
         this.firstImpacts[i] = contact
         const last = this.trail[i]
-        this.trail[i] = undefined
-        if (last && last.collider.handle === hit.collider.handle && last.normal.dot(contact.normal) > .999) {
+        // Keep the last sampled point across frames, even when the beam moves
+        // less than one spacing. Validate intermediate hits against occlusion.
+        if (last && last.collider.handle === hit.collider.handle && last.normal.dot(contact.normal) > .999
+          && !hit.collider.parent()?.isDynamic()) {
           const distance = last.point.distanceTo(contact.point)
-          // Sample fast sweeps on the same face without drawing through a
-          // window, around a corner, or across a long discontinuity in aim.
-          if (distance > .55 && distance < 3 && !hit.collider.parent()?.isDynamic()) {
-            const count = Math.ceil(distance / .5)
-            for (let n = 1; n < count; n++) {
-              const point = last.point.clone().lerp(contact.point, n / count)
+          if (distance < MARK_SPACING) continue
+          if (distance <= 16 * MARK_SPACING) {
+            for (let step = MARK_SPACING; step <= distance; step += MARK_SPACING) {
+              const point = last.point.clone().lerp(contact.point, step / distance)
               const direction = point.clone().sub(this.eyePosition)
               const reach = direction.length()
               this.ray.dir = direction.normalize()
               const sample = world.castRay(this.ray, reach + .01, false,
                 RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, isScenery)
               if (sample?.collider.handle === hit.collider.handle && Math.abs(sample.timeOfImpact - reach) < .02) {
-                ignitions.push({ ...contact, point, direction })
+                const mark = { ...contact, point, direction }
+                this.trail[i] = mark
+                ignitions.push(mark)
               }
             }
+            if (this.trail[i] !== last) continue
           }
         }
+        this.trail[i] = contact
         ignitions.push(contact)
       }
     }

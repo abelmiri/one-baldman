@@ -1,5 +1,5 @@
 // Run with the app open: playwright-cli run-code --filename tests/contact-performance.js
-// Stress the contact-destruction worker used during get-up and the three-second window.
+// Stress the contact-destruction worker used during get-up and the six-second window.
 async page => {
   await page.reload();
   await page.getByRole('button', { name: 'شروع بازی', exact: true }).click();

@@ -142,7 +142,7 @@ export class FootPlanner {
     let started = false
     const speed = Math.hypot(velocity.x, velocity.z)
     const footRoll = (1 - lateral * .85) * (1 - backwards * 1.7)
-    const heelStrike = lerp(-.27, -.21, run) * footRoll * weight
+    const heelStrike = lerp(-.24, -.08, run) * footRoll * weight
     for (let i = 0; i < this.feet.length; i++) {
       const foot = this.feet[i]
       if (foot.state !== 'airborne' || !contacts[i]) continue
@@ -227,13 +227,15 @@ export class FootPlanner {
         }
         // Lift the heel before advancing, then reach with the heel as the
         // knee extends. A slower approach makes the next contact readable.
-        const travel = lerp(smootherstep(t, .07, .96), smootherstep(t, .14, 1), run)
+        const travel = lerp(smootherstep(t, .02, .98), smootherstep(t, .05, 1), run)
         foot.position.lerpVectors(foot.from, foot.landing.position, travel)
         foot.orientation.slerpQuaternions(foot.fromRotation, foot.landing.orientation, travel)
         const walkLift = smoothstep(t, 0, .37) * (1 - smoothstep(t, .37, 1))
-        const runLift = Math.sin(Math.PI * smoothstep(t, 0, 1)) ** 2
-        foot.position.y += lerp(walkLift * lerp(.24, .16, lateral) * lerp(.70, 1, weight), runLift * .52, run)
-        foot.pitch = lerp(foot.liftPitch, heelStrike, smoothstep(t, lerp(.15, 0, run), .86))
+        const runLift = smoothstep(t, 0, .39) * (1 - smoothstep(t, .39, 1))
+        foot.position.y += lerp(walkLift * lerp(.215, .16, lateral) * lerp(.70, 1, weight), runLift * .47, run)
+        const toeOff = lerp(.40, .72, run) * footRoll * weight
+        foot.pitch = lerp(lerp(foot.liftPitch, toeOff, smoothstep(t, 0, .24)),
+          heelStrike, smoothstep(t, .24, .92))
         if (t === 1) {
           // Revalidate the actual touchdown, including a collider removed during swing.
           this.candidate.copy(foot.position)

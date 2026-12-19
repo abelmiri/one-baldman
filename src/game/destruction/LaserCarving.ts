@@ -1,4 +1,4 @@
-import { fractureMaterial, isBox, type Damage } from './Fracture.ts'
+import { fractureMaterial, isBox, type HeatMark, type Damage } from './Fracture.ts'
 import * as THREE from 'three'
 import { connectedGroups, solidGeometry, translatedSolid, type LaserSolid, type SolidConnections } from './LaserGeometry.ts'
 import { breakWeakBuildingConnections } from './BuildingSupport.ts'
@@ -6,11 +6,12 @@ import { buildingFragments, fragmentConnections, MAX_BUILDING_FRAGMENTS, splitBu
 
 export type CarveShot = Damage
 export type CarveInput = {
-  solids: LaserSolid[]; shots: CarveShot[]
+  solids: LaserSolid[]; shots: CarveShot[]; heatMarks?: HeatMark[]
   kind: 'building' | 'tree' | 'car' | 'rock' | 'pebble' | 'prop'; moving: boolean; visible: boolean
   parts?: { positions: Float32Array; structural?: boolean; matrix: number[]; color: number[] }[]
   connections?: SolidConnections
   shatterAt?: THREE.Vector3
+  supportLength?: number
   fragmentLimit?: number
 }
 export type CarveSnapshot = { job: number; source: number; group: number }
@@ -58,14 +59,14 @@ export function reviveSolid(cell: LaserSolid) {
 }
 
 export function groupMaterial(input: CarveInput, impactPoints = input.shots.map(shot => shot.point)) {
-  const result = fractureMaterial(input.solids, input.shots)
+  const result = fractureMaterial(input.solids, input.shots, input.heatMarks)
   let solids = result.solids
   let connections = input.connections ?? new Map<LaserSolid, Set<LaserSolid>>()
   // Glass and trim follow the nearest wall. They cannot carry the weight
   // of a severed storey or add hundreds of shapes to the broad phase.
   const trim = solids.filter(cell => !cell.structural)
   if (trim.length) solids = solids.filter(cell => cell.structural)
-  if (input.kind === 'building' && !input.moving && !input.shatterAt) solids = breakWeakBuildingConnections(solids, connections)
+  if (input.kind === 'building' && !input.moving && !input.shatterAt) solids = breakWeakBuildingConnections(solids, connections, input.supportLength)
   const components = connectedGroups(solids, connections)
   const limit = input.fragmentLimit ?? MAX_BUILDING_FRAGMENTS
   const groups = input.shatterAt ? splitBuildingDebris(components, [input.shatterAt], limit)

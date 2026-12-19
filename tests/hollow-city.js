@@ -37,7 +37,54 @@ async page => {
       assert(physical(divider) && visible(divider), 'room partition missing from rendering or physics');
       assert(!physical(doorway) && !visible(doorway), 'internal doorway is blocked');
       assert(physical(cityPoint(-73.4, 1.7, -65)), 'outside wall is missing');
-      return { passed: true, actualCityRoomsEmpty: true, sharedGameGround: true, partitions: true, doorway: true, physicsMatchesVisibleShell: true };
+      const layout = await import('/src/game/world/cityLayout.ts');
+      const buildings = lab.city.buildingBounds.size;
+      assert(buildings >= 120, 'expected at least three times the original 40 building interiors');
+      assert(layout.ISLAND_HALF === 202 && layout.ISLAND_RADIUS === 66, 'island area changed');
+      function clearRoad(x, z, endX, endZ) {
+        const direction = cityPoint(endX - x, 0, endZ - z);
+        const length = direction.length();
+        direction.normalize();
+        for (const offset of [-3, 0, 3]) {
+          const origin = cityPoint(x + offset * direction.z, .5, z - offset * direction.x);
+          const ray = new R.Ray(origin, direction);
+          assert(!lab.world.castRay(ray, length, true), `blocked road from ${x},${z} at offset ${offset}`);
+        }
+      }
+      for (const road of layout.OUTER_CONNECTORS) clearRoad(...road);
+      const { BRIDGE_JUNCTION: start, BRIDGE_CENTER: end } = layout;
+      clearRoad(start, start, end, end);
+      const system = lab.city.destruction;
+      const houses = [...lab.city.buildingBounds].filter(([owner, bounds]) => bounds.bounds.max.x < 4 * CITY_SCALE &&
+        owner.parts.filter(part => part.geometry === lab.city.geometries.roof).length === 2);
+      assert(houses.length === 198, `expected 198 small houses, found ${houses.length}`);
+      for (const [x, point, outward] of [
+        [-29, cityPoint(-27, 2, 30.2), new T.Vector3(0, 0, -1)],
+        [1, cityPoint(1, 6.25, 34), new T.Vector3(0, 1, 0)],
+        [-14, cityPoint(-16.35, 5, 34), new T.Vector3(-2.5, 4.7, 0).normalize()],
+      ]) {
+        const [house] = houses.find(([, bounds]) => bounds.origin.distanceTo(cityPoint(x, 2, 34)) < .1);
+        const direction = outward.clone().negate();
+        const ray = new R.Ray(point.clone().add(outward), direction);
+        const hit = lab.world.castRayAndGetNormal(ray, 2, true);
+        assert(hit && system.ownerOf(hit.collider) === house, `missed house at ${x}`);
+        const normal = new T.Vector3().copy(hit.normal);
+        system.ignite(hit.collider, point, direction, normal);
+        const deadline = performance.now() + 10000;
+        while (!house.damaged && performance.now() < deadline) {
+          system.updateBurns(1 / 60);
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        const chunks = system.chunks.filter(c => c.owner === house);
+        const base = chunks.find(c => !c.body);
+        assert(base && base.colliders.some(c => c.containsPoint(cityPoint(x + 3.9, 2, 34))),
+          `single hit detached house at ${x}`);
+        assert(base.colliders.some(c => c.containsPoint(cityPoint(x - 2, 5, 34))),
+          `single hit detached roof at ${x}, chunks ${chunks.length}`);
+        assert(!base.colliders.some(c => c.containsPoint(point.clone().addScaledVector(normal, -.1))),
+          `laser left material at the hit on house ${x}`);
+      }
+      return { houses: houses.length, buildings, passed: true, actualCityRoomsEmpty: true, sharedGameGround: true, partitions: true, doorway: true, physicsMatchesVisibleShell: true };
     } finally { lab.reset(); lab.previousTime = 0; lab.raf = requestAnimationFrame(lab.frame) }
   });
 }

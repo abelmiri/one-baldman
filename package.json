@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@dimforge/rapier3d": "0.21.0",
+    "@fontsource-variable/vazirmatn": "^5.3.1",
+    "@fontsource/lalezar": "^5.3.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "three": "^0.181.0"

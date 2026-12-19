@@ -14,6 +14,7 @@ async page => {
       const world = new R.World({ x: 0, y: -9.81, z: 0 });
       const root = new T.Group(), system = new LaserDestruction(root);
       const owner = system.create(kind);
+      const lifetime = kind === 'building' ? 60 : 30;
       const y = mode === 'foundation' ? 2 : 7;
       const geometry = new T.BoxGeometry(4, 4, 4);
       owner.parts.push({ geometry, matrix: new T.Matrix4().makeTranslation(0, y, 0), color: new T.Color('brown') });
@@ -27,7 +28,7 @@ async page => {
         } else system.cut(original, new T.Vector3(-1, y, -2), new T.Vector3(0, 0, 1));
         assert(system.chunks.length, 'fixture created no chunks');
         if (mode === 'foundation') {
-          system.updateDebris(31, new T.Vector3(1000, 0, 0));
+          system.updateDebris(lifetime + 1, new T.Vector3(1000, 0, 0));
           assert(system.chunks.length && system.chunks.every(chunk => !chunk.body), `${kind} foundation was removed`);
         } else {
           if (mode === 'settled') {
@@ -35,14 +36,14 @@ async page => {
             system.sync();
             assert(system.chunks.every(chunk => chunk.settled), 'fixture did not settle');
           }
-          system.updateDebris(29, new T.Vector3(0, y, 0));
-          assert(system.chunks.length, 'debris removed before 30 seconds');
+          system.updateDebris(lifetime - 1, new T.Vector3(0, y, 0));
+          assert(system.chunks.length, `${kind} debris removed too early`);
           if (mode === 'recut') {
             const chunk = system.chunks[0];
             const point = chunk.solids[0].bounds.getCenter(new T.Vector3());
             if (chunk.body) point.applyQuaternion(new T.Quaternion().copy(chunk.body.rotation())).add(chunk.body.translation());
             system.cut(chunk.colliders[0], point, new T.Vector3(0, 0, 1));
-            assert(system.chunks.every(chunk => chunk.debrisAge === 29), 'recut restarted debris lifetime');
+            assert(system.chunks.every(chunk => chunk.debrisAge === lifetime - 1), 'recut restarted debris lifetime');
           }
           if (mode === 'worker') {
             system.ignite(system.chunks[0].colliders[0], new T.Vector3(1, y, -2),
@@ -56,9 +57,9 @@ async page => {
           let disposed = 0;
           chunks.forEach(chunk => chunk.mesh.geometry.addEventListener('dispose', () => disposed++));
           if (mode === 'distance') {
-            system.updateDebris(0, new T.Vector3(100, y, 0));
-            assert(system.chunks.length, 'nearby debris removed');
-            system.updateDebris(0, new T.Vector3(200, y, 0));
+            system.updateDebris(0, new T.Vector3(297, y, 0));
+            assert(system.chunks.length === chunks.length, 'nearby debris removed');
+            system.updateDebris(0, new T.Vector3(305, y, 0));
           } else system.updateDebris(1, new T.Vector3(0, y, 0));
           assert(!system.chunks.length, `${mode}: debris survived cleanup`);
           assert(chunks.every(chunk => !chunk.mesh.parent), 'mesh survived cleanup');

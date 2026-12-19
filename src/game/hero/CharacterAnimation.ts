@@ -1,3 +1,4 @@
+import { standingHeight } from './Proportions.ts'
 import * as THREE from 'three'
 import { FootPlanner, type GroundSampler } from './locomotion/FootPlanner.ts'
 
@@ -5,7 +6,6 @@ export type { GroundSampler } from './locomotion/FootPlanner.ts'
 
 const { clamp, damp, lerp, smoothstep } = THREE.MathUtils
 const TAU = Math.PI * 2
-const ease = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
 
 // Four reference poses through the airborne leg recovery: push off, heel fold,
 // knee drive, heel reach. Hermite interpolation keeps the motion continuous.
@@ -43,6 +43,13 @@ type RecoveryFrame = {
 }
 const crouch = { hip: -1.1, knee: 1.9, foot: -.45, shoulder: -.4, elbow: -.7 }
 const kneel = { hip: -.95, knee: 2.1, foot: -.5, shoulder: -.7, elbow: -.8 }
+// Bring the trailing foot under the hips before the torso straightens.
+const halfSquat = { hip: -.90, knee: 1.18, ankle: -.30, foot: -.26, shoulder: -.48, elbow: -.41 }
+const riseToStand = [
+  { time: .81, height: standingHeight - .21, pitch: .31, roll: 0, left: halfSquat, right: halfSquat },
+  { time: 1, height: standingHeight, pitch: 0, roll: 0, left: {}, right: {} },
+]
+
 // Four distinct get-ups: sit up from the back, push up from the belly,
 // or brace on the lower arm and bring a knee under the body from either side.
 const recoveryTracks: Record<GetUpStyle, RecoveryFrame[]> = {
@@ -50,28 +57,42 @@ const recoveryTracks: Record<GetUpStyle, RecoveryFrame[]> = {
     { time: 0, height: .27, pitch: -1.5, roll: 0, left: { hip: -.35, knee: .6, shoulder: -.6, elbow: -1.1 }, right: { hip: -.35, knee: .6, shoulder: -.6, elbow: -1.1 } },
     { time: .32, height: .43, pitch: -.35, roll: 0, left: { hip: -1.4, knee: 1.7, shoulder: .4, elbow: -.15 }, right: { hip: -1.4, knee: 1.7, shoulder: .4, elbow: -.15 } },
     { time: .65, height: .69, pitch: .45, roll: -.12, left: crouch, right: { ...kneel, hip: -.4 } },
-    { time: 1, height: 1.19, pitch: 0, roll: 0, left: {}, right: {} },
+    ...riseToStand,
   ],
   front: [
     { time: 0, height: .27, pitch: 1.5, roll: 0, left: { shoulder: -1.1, elbow: -1.7, knee: .25 }, right: { shoulder: -1.1, elbow: -1.7, knee: .25 } },
     { time: .32, height: .47, pitch: .95, roll: 0, left: { ...kneel, shoulder: -1.3, elbow: -.15 }, right: { ...kneel, shoulder: -1.3, elbow: -.15 } },
     { time: .65, height: .76, pitch: .4, roll: .08, left: { ...kneel, hip: -.3 }, right: crouch },
-    { time: 1, height: 1.19, pitch: 0, roll: 0, left: {}, right: {} },
+    ...riseToStand,
   ],
   left: [
     { time: 0, height: .29, pitch: .15, roll: -1.5, left: { shoulder: -.5, upperArm: .9, elbow: -1.5 }, right: { hip: -.6, knee: 1.2, shoulder: -.8 } },
     { time: .32, height: .48, pitch: .3, roll: -.65, left: { shoulder: -.8, upperArm: .8, elbow: -.1, knee: 1.9 }, right: { ...kneel, hipRoll: -.3 } },
     { time: .65, height: .74, pitch: .4, roll: -.12, left: { ...kneel, hip: -.35 }, right: crouch },
-    { time: 1, height: 1.19, pitch: 0, roll: 0, left: {}, right: {} },
+    ...riseToStand,
   ],
   right: [
     { time: 0, height: .29, pitch: .15, roll: 1.5, left: { hip: -.6, knee: 1.2, shoulder: -.8 }, right: { shoulder: -.5, upperArm: .9, elbow: -1.5 } },
     { time: .32, height: .48, pitch: .3, roll: .65, left: { ...kneel, hipRoll: .3 }, right: { shoulder: -.8, upperArm: .8, elbow: -.1, knee: 1.9 } },
     { time: .65, height: .74, pitch: .4, roll: .12, left: crouch, right: { ...kneel, hip: -.35 } },
-    { time: 1, height: 1.19, pitch: 0, roll: 0, left: {}, right: {} },
+    ...riseToStand,
   ],
 }
-const recoveryRest = limbPose()
+const recoveryRest = { ...limbPose(), hip: -.03, upperArm: -.34, elbow: -.16 }
+// Match velocity across poses, stopping only at a change of direction or an endpoint.
+function recoveryCurve(track: RecoveryFrame[], index: number, t: number, read: (frame: RecoveryFrame) => number) {
+  const a = track[index - 1], b = track[index]
+  const span = b.time - a.time
+  const u = (t - a.time) / span
+  const slope = (i: number) => (read(track[i + 1]) - read(track[i])) / (track[i + 1].time - track[i].time)
+  const tangent = (i: number) => {
+    if (i === 0 || i === track.length - 1) return 0
+    const before = slope(i - 1), after = slope(i)
+    return before * after > 0 ? 2 * before * after / (before + after) : 0
+  }
+  return lerp(read(a), read(b), u * u * (3 - 2 * u))
+    + span * u * (1 - u) * ((1 - u) * tangent(index - 1) - u * tangent(index))
+}
 
 /** Generates joint targets for controlled poses and transitions out of ragdoll. */
 export class CharacterAnimation {
@@ -106,6 +127,8 @@ export class CharacterAnimation {
 
   resetFeet() {
     this.gait.reset()
+    // Recovery uses absolute height. Locomotion uses an offset from standing.
+    this.height = 0
     this.phase = 0
     this.moving = false
     this.weight = this.speed = this.previousSpeed = this.acceleration = this.run = 0
@@ -130,18 +153,18 @@ export class CharacterAnimation {
   getUp(style: GetUpStyle, progress: number) {
     const track = recoveryTracks[style]
     const t = clamp(progress, 0, 1)
-    const index = Math.min(track.findIndex(frame => frame.time >= t), track.length - 1)
-    const to = track[Math.max(1, index)], from = track[Math.max(1, index) - 1]
-    const blend = ease(clamp((t - from.time) / (to.time - from.time), 0, 1))
-    this.pitch = lerp(from.pitch, to.pitch, blend)
-    this.roll = lerp(from.roll, to.roll, blend)
-    this.height = lerp(from.height, to.height, blend)
-    this.twist = 0
+    const index = Math.max(1, track.findIndex(frame => frame.time >= t))
+    const sample = (read: (frame: RecoveryFrame) => number) => recoveryCurve(track, index, t, read)
+    this.pitch = sample(frame => frame.pitch)
+    this.roll = sample(frame => frame.roll)
+    this.height = sample(frame => frame.height)
+    const brace = smoothstep(t, .12, .48) * (1 - smoothstep(t, .60, .90))
+    this.twist = (style === 'left' || style === 'back' ? -.13 : .13) * brace
     this.neck = -this.pitch * .18
     this.head = -this.pitch * .25
     for (const side of ['left', 'right'] as const) {
       for (const key of Object.keys(recoveryRest) as (keyof LimbPose)[]) {
-        this[side][key] = lerp(from[side][key] ?? recoveryRest[key], to[side][key] ?? recoveryRest[key], blend)
+        this[side][key] = sample(frame => frame[side][key] ?? recoveryRest[key])
       }
     }
   }
@@ -200,7 +223,8 @@ export class CharacterAnimation {
     const compression = smoothstep(loading, 0, .22) * (1 - smoothstep(loading, .22, .58))
     const rise = smoothstep(loading, .42, .78) * (1 - smoothstep(loading, .83, 1))
     const walkHeight = -.018 - compression * .064 + rise * .043
-    const runHeight = -.095 - Math.sin(this.phase * TAU * 2) * .065
+    const runHeight = -.085 - compression * .072 + rise * .054
+    this.pitch += this.weight * (compression - rise) * lerp(.012, .032, run)
     const height = lerp(walkHeight, runHeight, run) * this.weight - lateral * .045 * this.weight - impact * .13
     this.height = damp(this.height, height, 20, dt)
     this.neck = -this.pitch * .4
@@ -213,11 +237,15 @@ export class CharacterAnimation {
       const foot = this.feet[i]
       this.delta.copy(foot.position).sub(pelvis).applyQuaternion(this.inverse)
       const legDrive = foot.initialized ? Math.atan2(this.delta.z, .9) : 0
-      const armSwing = lerp(clamp(legDrive * 1.65, -.63, .63), clamp(legDrive * 1.35 - .18, -.85, .85), run)
+      // Use the stride separation so both arms stay opposed even when the
+      // pelvis leans forward or the planted foot falls behind the body.
+      const stride = clamp(split / lerp(.79, 1.18, run), -1, 1)
+      const armSwing = sign * stride * lerp(.61, 1.02, run) - .07 * run
       pose.shoulder = damp(pose.shoulder, armSwing * this.weight, lerp(12, 24, run), dt)
       pose.shoulderRoll = -sign * this.twist * .4 + this.travelSide * wave * .055 * this.weight
-      pose.upperArm = lerp(-.25 - lateral * .06, -.13, run) + Math.min(Math.abs(turnRate), 3) * .025
-      pose.elbow = -.16 - this.weight * lerp(.20, 1.12, run) - Math.max(0, -pose.shoulder) * lerp(.55, .30, run)
+      pose.upperArm = lerp(-.34 - lateral * .06, -.13, run) + Math.min(Math.abs(turnRate), 3) * .025
+      const elbow = -.16 - this.weight * lerp(.16, 1.12, run) + pose.shoulder * lerp(.27, .38, run)
+      pose.elbow = damp(pose.elbow, elbow, lerp(14, 25, run), dt)
       pose.wrist = lerp(-.04, -.10, run) - pose.shoulder * .12
       // Base pose for sitting blends and feet without a valid target. The
       // grounded rig solves its final joints against the planned sole.

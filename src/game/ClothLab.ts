@@ -103,6 +103,7 @@ export class ClothLab {
   private sizeObserver: ResizeObserver
   private pointerLocked = false
   private lookOffset = new THREE.Vector3()
+  private pendingLook = new THREE.Vector2()
   private lookAngles = new THREE.Spherical()
   private settings: Settings
   private keys = new Set<string>()
@@ -110,6 +111,8 @@ export class ClothLab {
   private touchFlight = false
   private touchRunning = false
   private touchDescending = false
+  private mouseLaser = false
+  private pendingMouseShot = false
   private touchLaser = false
   private touchBlow = false
   private blowCooldown = 0
@@ -161,7 +164,7 @@ export class ClothLab {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.domElement.className = 'scene-canvas'
     this.renderer.domElement.tabIndex = 0
-    this.renderer.domElement.setAttribute('aria-label', 'کچل‌من؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F لیزر چشم، G فوت پرقدرت، X رهاشدن؛ کلیک برای کنترل موس و Escape برای منو')
+    this.renderer.domElement.setAttribute('aria-label', 'کچل‌من؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F یا کلیک چپ لیزر چشم، G فوت پرقدرت، X رهاشدن، X یا Space بازگشت کنترل؛ کلیک برای کنترل موس و Escape برای منو')
     host.appendChild(this.renderer.domElement)
 
     this.camera.position.set(0, 250, 190)
@@ -201,6 +204,7 @@ export class ClothLab {
 
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown, true)
     document.addEventListener('mousemove', this.onMouseMove)
+    window.addEventListener('mouseup', this.onMouseUp, true)
     document.addEventListener('pointerlockchange', this.onPointerLockChange)
     window.addEventListener('blur', this.onBlur)
     window.addEventListener('keydown', this.onKeyDown)
@@ -301,6 +305,7 @@ export class ClothLab {
     this.previousClothPositions = new Float32Array(positions)
     if (cape) {
       this.capeSurface = new CapeSurface(COUNT, this.touchDevice ? 3 : 4)
+      this.ragdoll.appearance.addRim(this.capeSurface.material)
       this.clothMesh = new THREE.Mesh(this.capeSurface.geometry, this.capeSurface.material)
     } else {
       const geometry = new THREE.BufferGeometry()
@@ -398,7 +403,7 @@ export class ClothLab {
     this.ragdoll.step(STEP, destructiveContacts, this.isDestructibleCollider)
     if (this.impactDestructionRecovery && !this.ragdoll.isRecovering && (wasRecovering || !this.ragdoll.isReleased)) {
       this.impactDestructionRecovery = false
-      this.impactDestructionUntil = this.elapsed + 3
+      this.impactDestructionUntil = this.elapsed + 6
     }
     const air = windAt(this.settings.wind, this.elapsed)
     this.scraps.step(this.world, STEP, air, this.settings.windDirection)
@@ -413,7 +418,7 @@ export class ClothLab {
     this.previousClothPositions.set(this.clothPositions)
     this.world.step()
     this.ragdoll.checkForImpact(destructiveContacts)
-    for (const contact of this.destructionContacts) this.city.destruction.queueContact(contact.collider, contact.point, contact.normal, contact.speed)
+    for (const contact of this.destructionContacts) this.city.destruction.queueContact(contact.collider, contact.point, contact.normal, contact.speed, this.ragdoll.protectedFloor)
     for (const contact of this.flightContacts) this.city.destruction.queueFlightPath(contact.collider, contact.from, contact.to, contact.normal)
     if (this.ragdoll.copyFlightSegment(this.flightFrom, this.flightTo)) this.city.destruction.continueFlightPath(this.flightFrom, this.flightTo)
     else this.city.destruction.endFlightPath()
@@ -453,6 +458,7 @@ export class ClothLab {
     const gameDelta = delta * scale
     this.previousTime = time
     if (this.settings.playing) {
+      this.smoothLook(delta)
       // Meter the time the previous beam was visible, even on a slow frame.
       this.laserCharge.update(frameDelta * scale, this.heatVision.group.visible)
       // Bound catch-up work so a slow frame cannot start a growing physics backlog.
@@ -510,6 +516,7 @@ export class ClothLab {
       windAt(this.settings.wind, windTime), this.settings.windDirection, this.cameraView === 'player')
     const head = this.ragdoll?.parts.get('head')?.mesh
     this.heatVision.update(gameDelta, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
+    this.pendingMouseShot = false
     const blowing = this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
       && (this.keys.has('KeyG') || this.touchBlow)
     if (blowing && head) {
@@ -616,6 +623,7 @@ export class ClothLab {
 
   setCameraView(view: CameraView) {
     if (view !== this.cameraView) this.clearMovement()
+    this.pendingLook.set(0, 0)
     this.cameraView = view
     this.cameraZoom = 1
     // Distant map surfaces need more depth precision than the close character view.
@@ -720,7 +728,7 @@ export class ClothLab {
   private get isFiringLaser() {
     return this.settings.playing && this.settings.standing
       && !this.laserCharge.isCooling && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
-      && (this.keys.has('KeyF') || this.touchLaser)
+      && (this.keys.has('KeyF') || this.touchLaser || this.mouseLaser || this.pendingMouseShot)
   }
 
   setTouchBlow(pressed: boolean) {
@@ -746,6 +754,9 @@ export class ClothLab {
   private recordDestructiveContact = (collider: RAPIER.Collider, point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
     const owner = this.city.destruction.ownerOf(collider)
     if (!owner || !this.settings.standing) return
+    const floor = this.ragdoll?.protectedFloor
+    // Reject floor seams before a stronger boot hit can replace a wall hit.
+    if (floor !== undefined && point.y <= floor + .001) return
     if (owner.kind === 'building') {
       if (this.ragdoll?.isBreakingFlight) return
       const clearing = this.impactDestruction && !this.ragdoll?.isReleased
@@ -791,11 +802,14 @@ export class ClothLab {
 
   private clearMovement = () => {
     this.audio.stop()
+    this.pendingLook.set(0, 0)
     this.keys.clear()
     this.touchDirections.clear()
     this.touchFlight = false
     this.touchRunning = false
     this.touchDescending = false
+    this.mouseLaser = false
+    this.pendingMouseShot = false
     this.touchLaser = false
     this.touchBlow = false
     this.ragdoll?.setBlowing(false)
@@ -823,7 +837,11 @@ export class ClothLab {
     const target = event.target
     if (target instanceof HTMLElement && target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return
     if (!this.settings.playing || !this.settings.standing) return
-    if (event.code === 'KeyX') {
+    if (event.code === 'Space' && event.repeat) {
+      event.preventDefault()
+      return
+    }
+    if (event.code === 'KeyX' || (event.code === 'Space' && this.ragdoll?.isReleased)) {
       event.preventDefault()
       if (event.repeat) return
       this.toggleRelease()
@@ -894,17 +912,38 @@ export class ClothLab {
     if (event.pointerType === 'mouse' && this.cameraView === 'player') event.stopImmediatePropagation()
     if (!event.isPrimary || event.button !== 0) return
     this.focusGame()
-    if (event.pointerType === 'mouse') this.lockPointer()
+    if (event.pointerType !== 'mouse' || this.cameraView !== 'player') return
+    this.lockPointer()
+    if (!this.settings.playing || !this.settings.standing || this.ragdoll?.isReleased || this.ragdoll?.isRecovering) return
+    this.mouseLaser = true
+    // A quick click can start and end between rendered frames.
+    this.pendingMouseShot = !this.laserCharge.isCooling
+  }
+
+  private onMouseUp = (event: MouseEvent) => {
+    if (event.button === 0) this.mouseLaser = false
   }
 
   private onMouseMove = (event: MouseEvent) => {
     if (document.pointerLockElement !== this.renderer.domElement || !this.settings.playing || this.cameraView !== 'player') return
+    const sensitivity = Math.PI * 2 * CAMERA_ROTATE_SPEED / Math.max(this.renderer.domElement.clientHeight, 1)
+    this.pendingLook.x -= event.movementX * sensitivity
+    this.pendingLook.y -= event.movementY * sensitivity
+  }
+
+  private smoothLook(dt: number) {
+    if (!this.pendingLook.lengthSq() || dt <= 0) return
     this.lookOffset.copy(this.camera.position).sub(this.controls.target)
     this.lookAngles.setFromVector3(this.lookOffset)
-    const sensitivity = Math.PI * 2 * CAMERA_ROTATE_SPEED / Math.max(this.renderer.domElement.clientHeight, 1)
-    this.lookAngles.theta -= event.movementX * sensitivity
-    this.lookAngles.phi = THREE.MathUtils.clamp(this.lookAngles.phi - event.movementY * sensitivity,
-      this.controls.minPolarAngle, this.controls.maxPolarAngle)
+    // Discard overshoot at the poles so reversing direction responds immediately.
+    this.pendingLook.y = THREE.MathUtils.clamp(this.pendingLook.y,
+      this.controls.minPolarAngle - this.lookAngles.phi, this.controls.maxPolarAngle - this.lookAngles.phi)
+    const angle = this.pendingLook.length()
+    if (!angle) return
+    const fraction = angle < 1e-5 ? 1 : Math.min(1 - Math.exp(-36 * dt), 12 * dt / angle)
+    this.lookAngles.theta += this.pendingLook.x * fraction
+    this.lookAngles.phi += this.pendingLook.y * fraction
+    this.pendingLook.multiplyScalar(1 - fraction)
     this.lookOffset.setFromSpherical(this.lookAngles)
     this.camera.position.copy(this.controls.target).add(this.lookOffset)
     this.controls.update()
@@ -918,6 +957,7 @@ export class ClothLab {
     this.unlockPointer()
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown, true)
     document.removeEventListener('mousemove', this.onMouseMove)
+    window.removeEventListener('mouseup', this.onMouseUp, true)
     document.removeEventListener('pointerlockchange', this.onPointerLockChange)
     window.removeEventListener('blur', this.onBlur)
     window.removeEventListener('keydown', this.onKeyDown)

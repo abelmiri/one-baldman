@@ -48,18 +48,28 @@ export class CapeSurface {
       for (let row = 0; row < this.count; row++) {
         const v = row / (this.count - 1)
         const index = column * this.count + row
-        const envelope = THREE.MathUtils.smoothstep(v, .04, .3) * (.45 + .55 * v)
-        const gathered = u + .035 * Math.sin(v * 5 + u * 9) * (1 - v)
-        const fold = Math.cos(gathered * Math.PI * 8) * .044 + .014 * Math.cos(gathered * Math.PI * 16)
-        const cowl = Math.cos(51 * v + 7 * (2 * u - 1) ** 2) * Math.exp(-v * 4)
-        this.folds[index] = (fold - .081) * envelope + .048 * (cowl - 1) * Math.min(1, v * 20) * (1 - v)
-        const ripplePhase = u * Math.PI * 6 - v * 7
-        this.rippleSines[index] = Math.sin(ripplePhase) * .012 * v * envelope
-        this.rippleCosines[index] = Math.cos(ripplePhase) * .012 * v * envelope
+        // Folds fan out from the clasps and relax at different heights.
+        const envelope = THREE.MathUtils.smoothstep(v, 0, .13)
+        const drift = .025 * Math.sin(6 * v + 9 * u)
+        const crease = (center: number, width: number) =>
+          Math.exp(-(((u + drift - center) / width) ** 2))
+        const gather = .018 * crease(.19 - .10 * v, .032 + .036 * v)
+          + .012 * crease(.28 + .11 * v, .045)
+          + .021 * crease(.74 + .15 * v, .04 + .025 * v)
+          + .013 * crease(.67 - .12 * v, .035)
+        const valley = (1 - .54 * v) * gather + .012 * v * crease(.40 - .13 * v, .066)
+        this.folds[index] = envelope * (1.45 * valley - .043
+          + .014 * Math.sin(17 * u + 2 * v + 1.4 * Math.sin(7 * u - 3 * v)))
+        const ripplePhase = u * 11 - v * 6 + 1.2 * Math.sin(9 * u + 2 * v)
+        const ripple = .006 * v * v * envelope
+        this.rippleSines[index] = Math.sin(ripplePhase) * ripple
+        this.rippleCosines[index] = Math.cos(ripplePhase) * ripple
         uv.set([u, v], index * 2)
         // A narrow turned hem and inset seam, in the same crimson fabric.
         const edge = Math.min(u, 1 - u, 1 - v)
         color.set(edge < .009 ? '#9a1923' : edge < .025 ? '#d74a45' : '#ffffff')
+        // Approximate ambient occlusion inside the same narrow gathers.
+        color.multiplyScalar(1 - 14 * envelope * valley)
         colors.set([color.r, color.g, color.b], index * 3)
         if (column < this.columnCount - 1 && row < this.count - 1) {
           indices.push(index, index + 1, index + this.count, index + 1, index + this.count + 1, index + this.count)
@@ -94,7 +104,7 @@ export class CapeSurface {
       map: this.fabric.map, alphaTest: .5,
       color: '#dc3646', side: THREE.DoubleSide, vertexColors: true,
       roughness: .78, metalness: 0, sheen: 1, sheenColor: '#df5550', sheenRoughness: .69,
-      bumpMap: this.weave, bumpScale: .012,
+      bumpMap: this.weave, bumpScale: .003,
     })
     this.fabric.setWear()
   }

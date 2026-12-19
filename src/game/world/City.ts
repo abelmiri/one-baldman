@@ -3,8 +3,10 @@ import RAPIER from '@dimforge/rapier3d'
 import { CityTextures, type CitySurface } from './CityTextures'
 import { LaserDestruction, type Destructible, type DestructiblePart } from '../destruction/LaserDestruction'
 import { buildingShell, type ShellCell } from './BuildingShell'
+import { civicShell } from './CivicShell'
 import { CameraOcclusion } from './CameraOcclusion'
 import {
+  OUTER_ROAD_HALF, OUTER_ROAD_RADIUS, OUTER_CONNECTORS, BRIDGE_CENTER, BRIDGE_JUNCTION,
   CITY_SCALE, GROUND_HEIGHT, ISLAND_HALF, ISLAND_RADIUS, SHORE_HALF, SHORE_RADIUS,
   INNER_ROAD_HALF, INNER_ROAD_RADIUS, COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, CITY_STREETS, COASTAL_CONNECTORS,
 } from './cityLayout'
@@ -100,6 +102,7 @@ export class City {
     this.landscaping()
     this.streetFurniture()
     this.coastalDistricts()
+    this.outerDistricts()
     this.bridge()
     // These standalone meshes and lights are built outside the instanced transform.
     for (const object of this.root.children) {
@@ -143,7 +146,7 @@ export class City {
     matrix.premultiply(this.transform)
     if (!this.batches.has(shape)) this.batches.set(shape, [])
     const buildingOwner = cameraWall && this.structureOwner?.kind === 'building' ? this.structureOwner : undefined
-    const instance = { matrix, color: new THREE.Color(color), surface, geometry: this.geometries[shape],
+    const instance: Instance = { matrix, color: new THREE.Color(color), surface, geometry: this.geometries[shape],
       buildingOwner, structural }
     this.batches.get(shape)!.push(instance)
     if (this.structureOwner?.kind !== 'tree' && [C.grass, C.lawn, C.hedge, C.leaf, C.lime, '#6d7b3b'].includes(color)) {
@@ -156,6 +159,7 @@ export class City {
     if (this.fixtureOwner && this.fixtureOwner === this.structureOwner && structural) {
       this.obstacle(x, y, z, sx, sy, sz, true, shape)
     }
+    return instance
   }
 
   private structure(kind: Destructible['kind'], build: () => void) {
@@ -323,12 +327,13 @@ export class City {
       const p = coast.getPointAt(i / 320)
       const size = 1 + this.rand() * 1.5
       const y = -1.1 + this.rand() * .4, angle = this.rand() * 6
-      if (y + size > .04) this.structure('rock', () => this.at(p.x, p.z, angle, () => {
+      const underBridge = p.x > 90 && p.z > 90 && Math.abs(p.x - p.z) < 12
+      if (!underBridge && y + size > .04) this.structure('rock', () => this.at(p.x, p.z, angle, () => {
         this.put('rock', ['#a5a69a', '#bab6a3', '#8e968c'][i % 3], 0, y, 0, size * 1.4, size, size)
         this.obstacle(0, y, 0, size * 1.4, size, size, false, 'rock')
       }))
       if (i % 3 === 0) {
-        const inland = p.clone().multiplyScalar(.945)
+        const inland = p.clone().multiplyScalar(.978)
         if (inland.x < 90 || inland.z < 90 || Math.abs(inland.x - inland.z) > 10) this.tree(inland.x, inland.z, .65 + this.rand() * .3)
       }
     }
@@ -520,8 +525,10 @@ export class City {
 
   private house(x: number, z: number, color: string, roof: string, angle = 0, yardDepth = 9.7) {
     this.structure('building', () => this.at(x, z, angle, () => {
-      this.box(color, 0, 2.05, 0, 8, 4, 7.6, 0, 'plaster')
-      this.obstacle(0, 2.05, 0, 8, 4, 7.6, true)
+      // Keep the eaves at 4.05 and anchor the shell at grade like taller buildings.
+      const h = 4.05
+      this.box(color, 0, h / 2, 0, 8, h, 7.6, 0, 'plaster')
+      this.obstacle(0, h / 2, 0, 8, h, 7.6, true)
       this.put('roof', roof, 0, 5, 0, 9.4, 2.5, 9.2)
       this.obstacle(0, 5, 0, 9.4, 2.5, 9.2, true, 'roof')
       this.box(C.trim, 0, 4.05, 0, 8.7, .23, 8.4)
@@ -555,13 +562,13 @@ export class City {
   private civicQuarter() {
     this.building(-66, -65, 15, 11, 4, '#b97b59')
     this.building(-59, -45, 14, 10, 3, '#ac7151')
-    this.structure('building', () => this.at(6, -62, 0, () => {
+    const hall = this.structure('building', () => this.at(6, -62, 0, () => {
       // Paving stays outside the hall; its interior shares the game terrain.
       this.box(C.path, 0, .02, 15, 31, .1, 11)
       this.box('#c9b897', 0, 1, 0, 34, 2, 19)
-      this.box('#d2b88c', 0, 5.2, 0, 30, 8.5, 17)
+      this.box('#d2b88c', 0, 4.725, 0, 30, 9.45, 17)
       this.obstacle(0, 1, 0, 34, 2, 19, true)
-      this.obstacle(0, 5.2, 0, 30, 8.5, 17, true)
+      this.obstacle(0, 4.725, 0, 30, 9.45, 17, true)
       this.box(C.trim, 0, 9.3, 0, 32, .6, 19)
       this.put('roof', '#487778', 0, 11, 0, 33, 3.2, 21)
       this.obstacle(0, 9.3, 0, 32, .6, 19, true)
@@ -590,21 +597,22 @@ export class City {
       this.box(C.trim, 0, 9.7, 11.3, 12, .6, 6)
       this.obstacle(0, 9.7, 11.3, 12, .6, 6, true)
       this.put('roof', C.trim, 0, 11.25, 11.3, 13, 2.6, 6.5)
-      this.put('cylinder', '#dbc7a2', 0, 12.2, -1, 5.1, 5.3, 5.1)
+      const shell = civicShell()
+      this.put('cylinder', '#dbc7a2', 0, 12.2, -1, 5.1, 5.3, 5.1).fractureParts = shell.drum
       this.obstacle(0, 11.25, 11.3, 13, 2.6, 6.5, true, 'roof')
       this.obstacle(0, 12.2, -1, 5.1, 5.3, 5.1, true, 'cylinder')
       for (let i = 0; i < 12; i++) {
         const a = i / 12 * Math.PI * 2
         this.at(Math.sin(a) * 5.08, -1 + Math.cos(a) * 5.08, a, () => this.window(0, 12.5, .02, 1.1, 2.7))
       }
-      this.put('cylinder', C.trim, 0, 14.9, -1, 5.65, .45, 5.65)
-      this.put('dome', '#387c7d', 0, 15.05, -1, 5.55, 6.8, 5.55)
+      this.put('cylinder', C.trim, 0, 14.9, -1, 5.65, .45, 5.65).fractureParts = shell.rim
+      this.put('dome', '#387c7d', 0, 15.05, -1, 5.55, 6.8, 5.55).fractureParts = shell.dome
       this.obstacle(0, 14.9, -1, 5.65, .45, 5.65, true, 'cylinder')
       this.obstacle(0, 15.05, -1, 5.55, 6.8, 5.55, true, 'dome')
       for (let i = 0; i < 12; i++) {
         const a = i / 12 * Math.PI * 2
-        const points = Array.from({ length: 17 }, (_, j) => {
-          const t = j / 16 * Math.PI / 2
+        const points = Array.from({ length: 11 }, (_, j) => {
+          const t = j / 10 * Math.PI / 2
           return new THREE.Vector3(Math.cos(t) * 5.59 * Math.sin(a), 15.06 + Math.sin(t) * 6.84,
             -1 + Math.cos(t) * 5.59 * Math.cos(a))
         })
@@ -614,7 +622,7 @@ export class City {
           const matrix = new THREE.Matrix4().compose(points[j].clone().lerp(points[j + 1], .5),
             new THREE.Quaternion().setFromUnitVectors(THREE.Object3D.DEFAULT_UP, direction.clone().normalize()),
             new THREE.Vector3(.055, direction.length() + .015, .055)).premultiply(this.transform)
-          const instance = { matrix, color: new THREE.Color('#c0b080'), surface: null, geometry: this.geometries.cylinder }
+          const instance = { matrix, color: new THREE.Color('#c0b080'), surface: null, structural: false, geometry: this.geometries.cylinder }
           if (!this.batches.has('cylinder')) this.batches.set('cylinder', [])
           this.batches.get('cylinder')!.push(instance)
           this.structureOwner!.parts.push(instance)
@@ -625,6 +633,8 @@ export class City {
       this.obstacle(0, 22.1, -1, .55, .6, .55, true, 'cylinder')
       this.obstacle(0, 23.2, -1, .52, 1.9, .52, true, 'cone')
     }))
+    // The wide roof and rotunda load the narrow perimeter walls together.
+    hall.supportLength = 65
     // Symmetrical civic garden and fountain, in the same position as the reference.
     for (const dx of [-17, 29]) {
       this.hedge(dx, -40, 17, 1.3)
@@ -860,8 +870,8 @@ export class City {
     }
     for (const x of [-35, 24, 68]) this.bin(x, 7)
     for (const side of [-1, 1]) {
-      for (let i = -7; i <= 7; i++) {
-        const along = i * 11
+      // Keep bins and bollards on the sidewalks between junctions.
+      for (const along of [-72, -61, -50, -39, -28, -17, -8, 8, 17, 28, 39, 50, 61, 72]) {
         this.bin(along, side * 125)
         this.bin(side * 125, along)
         for (const dx of [-1.4, 1.4]) {
@@ -885,29 +895,35 @@ export class City {
     })
   }
 
-  private coastalDistricts() {
+  private districtRoad(half: number, radius: number, samples: number,
+    connectors: readonly (readonly number[])[], junctions = connectors) {
     const ring = (half: number, radius: number, width: number, color: string, y: number) => {
       const outer = this.roundShape(half * 2 + width, half * 2 + width, radius + width / 2)
       const inner = this.roundShape(half * 2 - width, half * 2 - width, radius - width / 2)
       outer.holes.push(new THREE.Path(inner.getPoints(24).reverse()))
       this.surface(outer, color, y)
     }
-    ring(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 12, C.stone, -.07)
-    ring(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 8, C.road, -.045)
-    for (const [x1, z1, x2, z2] of COASTAL_CONNECTORS) {
+    ring(half, radius, 12, C.stone, -.07)
+    ring(half, radius, 8, C.road, -.045)
+    for (const [x1, z1, x2, z2] of connectors) {
       const w = Math.abs(x2 - x1), d = Math.abs(z2 - z1)
       const x = (x1 + x2) / 2, z = (z1 + z2) / 2
-      this.box(C.stone, x, -.07, z, w || 12, .08, d || 12)
+      this.box(C.stone, x, -.07, z, w ? w - 8 : 12, .08, d ? d - 8 : 12)
       this.box(C.road, x, -.015, z, w || 8, .04, d || 8)
     }
-    const route = this.roundedRoute(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS)
-    for (let i = 0; i < 140; i++) {
-      const point = route.getPointAt(i / 140), tangent = route.getTangentAt(i / 140)
-      const junction = COASTAL_CONNECTORS.some(([x1, z1, x2, z2]) =>
+    const route = this.roundedRoute(half, radius)
+    for (let i = 0; i < samples; i++) {
+      const point = route.getPointAt(i / samples), tangent = route.getTangentAt(i / samples)
+      const junction = junctions.some(([x1, z1, x2, z2]) =>
         point.x >= Math.min(x1, x2) - 6 && point.x <= Math.max(x1, x2) + 6
         && point.z >= Math.min(z1, z2) - 6 && point.z <= Math.max(z1, z2) + 6)
       if (!junction) this.box('#e8d59a', point.x, -.025, point.z, .16, .01, 2.8, Math.atan2(tangent.x, tangent.z))
     }
+  }
+
+  private coastalDistricts() {
+    this.districtRoad(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 140, COASTAL_CONNECTORS,
+      [...COASTAL_CONNECTORS, ...OUTER_CONNECTORS])
     // West: waterfront homes. East: a denser row of shops and apartments.
     for (const z of [-62, -5, 23, 54]) {
       this.house(-101, z, '#d4c3a9', '#54747a', -Math.PI / 2, 8)
@@ -929,9 +945,68 @@ export class City {
     for (const x of [-78, -63]) this.house(x, 101, '#e1c4a4', '#a96350', 0, 8)
   }
 
+  private outerDistricts() {
+    this.districtRoad(OUTER_ROAD_HALF, OUTER_ROAD_RADIUS, 192, OUTER_CONNECTORS)
+    const walls = ['#d69270', '#e5c494', '#8eb8b6', '#d2ab92', '#b3bd98', '#ecb897']
+    const roofs = ['#55697d', '#a65442', '#437678']
+    // Fill gaps between the older blocks, keeping the park and promenade open.
+    for (const [i, z] of [-80, -47, -18, 9, 39, 72].entries()) {
+      this.building(-101, z, 10, 9, 2, walls[i])
+    }
+    for (const [i, z] of [-78, -46, -18, 30, 82].entries()) {
+      this.building(101, z, 10, 8, 2 + i % 2, walls[i])
+    }
+    for (const x of [-82, -51, -23, 6, 34]) this.house(x, -102, '#eac49c', '#597583', 0, 9)
+    for (const [i, x] of [-96, 96].entries()) {
+      this.building(x, -96, 13, 11, 3, walls[i], true)
+      this.building(x, 96, 13, 11, 2, walls[i + 2], true)
+      for (const z of [-88, 88]) this.tree(x - 7, z, .85, true)
+    }
+    for (const side of [0, 1, 2, 3]) this.at(0, 0, side * Math.PI / 2, () => {
+      // Back-to-back lots between the boulevard and the shoreline.
+      for (let i = 0; i < 24; i++) {
+        const x = (i - 11.5) * 12.9
+        this.house(x, -181.5, walls[(i + side) % walls.length], roofs[i % roofs.length], Math.PI, 7)
+      }
+      for (let i = -11; i <= 11; i++) {
+        const x = i * 13.3
+        const index = i + 11 + side * 3
+        const color = walls[index % walls.length]
+        if (Math.abs(i) === 3 || Math.abs(i) === 8) {
+          this.building(x, -168.5, 13, 11, 2, color)
+          this.box(C.path, x, -.04, -162, 3, .06, 2)
+        } else {
+          this.house(x, -168.5, color, roofs[index % roofs.length], 0, 7.5)
+        }
+      }
+      // Cross streets run between the apartment lots at 0 and ±80.
+      for (let i = 1; i <= 12; i++) {
+        const x = i * 20 - 130
+        const index = i + side * 3
+        this.at(x, -137, Math.PI, () => {
+          const shops = (i + side) % 3 === 1
+          const floors = 2 + (i * 3 + side) % 4
+          this.box(C.stone, 0, -.05, 0, 15, .08, 24)
+          this.building(0, 0, 11, 12, floors, walls[(index + 2) % walls.length], shops)
+          this.tree(-5, 10, .72)
+          if (shops) this.bench(4, 10)
+        })
+      }
+      // Leave the southeast diagonal clear for the bridge.
+      this.at(128, -128, 3 * Math.PI / 4, () => this.building(0, 0, 16, 12, 5, '#8aacae', false, true))
+      if (side !== 3) this.house(155, -155, walls[side], roofs[side], -Math.PI / 4, 10)
+    })
+  }
+
   private bridge() {
-    const corner = SHORE_HALF - SHORE_RADIUS / 4
-    this.at(corner, corner, Math.PI / 4, () => {
+    this.at(BRIDGE_CENTER, BRIDGE_CENTER, Math.PI / 4, () => {
+      const distance = (BRIDGE_CENTER - BRIDGE_JUNCTION) * Math.SQRT2
+      const bridgeHalf = 21
+      const approach = distance - bridgeHalf
+      const midpoint = -(distance + bridgeHalf) / 2
+      this.box(C.stone, 0, -.07, midpoint + 2, 10, .08, approach - 4)
+      this.box(C.road, 0, -.015, midpoint, 7, .04, approach)
+      for (let z = -25; z > -distance + 4; z -= 5) this.box('#e7cf89', 0, .02, z, .1, .02, 2.4)
       this.fixture('building', () => {
         for (let i = 0; i < 7; i++) {
           const z = -18 + i * 6

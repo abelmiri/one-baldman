@@ -41,13 +41,12 @@ export class CapePattern {
       this.particle[id] = this.ids.length
       this.ids.push(id)
       const u = Math.floor(id / count) / n, across = u * 2 - 1, down = id % count / n
-      const width = THREE.MathUtils.lerp(.924, 1.64, down ** .8)
+      const width = THREE.MathUtils.lerp(.924, 1.38, down ** .96)
       const collar = -.065 - .16 * (1 - THREE.MathUtils.smoothstep(Math.abs(across), .58, .83))
-      const phase = u * Math.PI * 8
-      const pleat = Math.cos(phase + .28 * Math.sin(down * 3.7))
-        * (.035 + .055 * down) * THREE.MathUtils.smoothstep(down, 0, .2)
+      // A shallow bias in the cut breaks symmetry without rigid accordion pleats.
+      const pleat = .018 * Math.sin(13 * u + down * 2) * down
       coords.push(across * width / 2,
-        1.96 - down * 1.67 + .075 * across ** 2 * down ** 4 + .014 * (1 - Math.cos(phase)) * down ** 8,
+        1.96 - down * 1.67 + .055 * across ** 2 * down ** 4,
         THREE.MathUtils.lerp(collar, -.34, Math.min(down / .14, 1)) - down * .13 + pleat)
     }
     this.rest = new Float32Array(coords)
