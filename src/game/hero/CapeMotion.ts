@@ -21,6 +21,7 @@ export class CapeMotion {
   private normal = new THREE.Vector3()
   private across = new THREE.Vector3()
   private down = new THREE.Vector3()
+  private areaNormals: Float32Array
   private airVelocity = new THREE.Vector3()
   private relativeAir = new THREE.Vector3()
   private edges: { a: number; b: number; length: number }[] = []
@@ -32,6 +33,7 @@ export class CapeMotion {
 
   constructor(private cloth: RAPIER.SoftBody, private carrier: RAPIER.RigidBody, private pattern: CapePattern) {
     this.count = pattern.count
+    this.areaNormals = new Float32Array(pattern.rest.length)
     this.original = new Float32Array(pattern.rest.length)
     this.dampedVelocities = new Float32Array(pattern.rest.length)
     this.warpLength = new Float32Array(pattern.count ** 2)
@@ -123,6 +125,25 @@ export class CapeMotion {
         this.dampedVelocities[bi] -= exchange
       }
     }
+    // Sum oriented triangle areas. Folded faces shield each other, and
+    // particles on a torn edge catch less air for the same particle mass.
+    this.areaNormals.fill(0)
+    const faces = this.pattern.indices
+    for (let f = 0; f < faces.length; f += 3) {
+      const a = faces[f] * 3, b = faces[f + 1] * 3, c = faces[f + 2] * 3
+      this.position.fromArray(positions, a)
+      this.down.fromArray(positions, b).sub(this.position)
+      this.across.fromArray(positions, c).sub(this.position)
+      this.normal.crossVectors(this.down, this.across)
+      for (let j = f; j < f + 3; j++) {
+        const at = faces[j] * 3
+        this.areaNormals[at] += this.normal.x
+        this.areaNormals[at + 1] += this.normal.y
+        this.areaNormals[at + 2] += this.normal.z
+      }
+    }
+    // Each face contributes one third of its area (half the cross product).
+    const meanArea = 1.67 * (1.38 + .924) / 2 / this.count ** 2
     const angle = windDirection * Math.PI / 180
     const windX = Math.cos(angle), windZ = Math.sin(angle)
     const windSpeed = Math.max(0, wind) * .29
@@ -131,7 +152,7 @@ export class CapeMotion {
     const groundStride = THREE.MathUtils.smoothstep(forwardGroundSpeed, .25, 2.4)
     for (let i = 0; i < this.pattern.ids.length; i++) {
       if (this.pattern.ids[i] % this.count === 0) continue // Sewn particles are owned by their rigid anchors.
-      const column = Math.floor(this.pattern.ids[i] / this.count), row = this.pattern.ids[i] % this.count
+      const row = this.pattern.ids[i] % this.count
       const exposure = row / (this.count - 1)
       this.velocity.fromArray(this.dampedVelocities, i * 3)
       // Carry most of a fast translation with the wearer to keep the coarse
@@ -143,31 +164,30 @@ export class CapeMotion {
         .addScaledVector(this.previousCarrierVelocity, -carry)
         .sub(this.carrierVelocity).multiplyScalar(drag).add(this.carrierVelocity)
 
-      // Local surface orientation determines how much air the fabric catches.
-      // Centred differences use the physical folds, including during ragdolls.
-      const adjacent = this.pattern.neighbors, at = i * 4
-      this.across.fromArray(positions, adjacent[at + 1] * 3)
-        .sub(this.position.fromArray(positions, adjacent[at] * 3))
-      this.down.fromArray(positions, adjacent[at + 3] * 3)
-        .sub(this.position.fromArray(positions, adjacent[at + 2] * 3))
-      this.normal.crossVectors(this.across, this.down).normalize()
+      this.normal.fromArray(this.areaNormals, i * 3)
+      const area = this.normal.length()
+      if (area > 0) this.normal.multiplyScalar(1 / area)
+      const pressureScale = Math.min(1.6, area / (6 * meanArea))
       this.position.fromArray(positions, i * 3)
-      // Continuous world-space gusts travel across the cloth; the hem receives
-      // more turbulence than the sheltered collar, without random frame noise.
-      const phase = time * 2.1 - this.position.x * .65 - this.position.z * .43
-      const gust = 1 + .18 * Math.sin(phase) + .08 * Math.sin(phase * 2.37 + this.position.y)
+      // Advect gusts along the wind, with a slower crosswind eddy and
+      // independent vertical fluctuations at the exposed hem.
+      const along = windX * this.position.x + windZ * this.position.z
+      const side = windX * this.position.z - windZ * this.position.x
+      const phase = time * 2.1 - along * .72
+      const eddy = phase * 1.83 + side * 2.4 - this.position.y * 1.7
+      const gust = 1 + .16 * Math.sin(phase) + .09 * Math.sin(eddy)
       this.airVelocity.set(windX, 0, windZ).multiplyScalar(windSpeed * gust)
-      // Waves arrive later at the free edge. A lateral gust also lifts the hem.
-      const flutter = windSpeed * .21 * exposure * Math.sin(phase * 1.73 + column * .41 - exposure * 4.5)
+      const flutter = windSpeed * exposure * (.16 * Math.sin(eddy) + .07 * Math.sin(phase * 3 - side))
       this.airVelocity.x -= windZ * flutter
       this.airVelocity.z += windX * flutter
-      this.airVelocity.y = flutter * .7 + windSpeed * .24 * exposure + 2.3 * groundStride * exposure ** 2
+      this.airVelocity.y = windSpeed * exposure * (.09 + .19 * Math.sin(eddy * .8 - exposure * 3)
+        + .08 * Math.sin(phase * 2.7 + side)) + 2.3 * groundStride * exposure ** 2
       this.relativeAir.copy(this.velocity).sub(this.airVelocity)
       const normalSpeed = this.relativeAir.dot(this.normal)
       // Implicit quadratic drag cannot overshoot the air velocity at full boost.
       // Normal pressure dominates; light tangential drag lets cloth stream out.
-      const normalDrag = (.85 + 3.7 * groundStride * exposure) * Math.abs(normalSpeed) * dt
-      const skinDrag = (.025 + .08 * exposure * Math.min(1, windSpeed / 4)) * this.relativeAir.length() * dt
+      const normalDrag = pressureScale * (.85 + 3.7 * groundStride * exposure) * Math.abs(normalSpeed) * dt
+      const skinDrag = pressureScale * (.025 + .08 * exposure * Math.min(1, windSpeed / 4)) * this.relativeAir.length() * dt
       this.relativeAir.addScaledVector(this.normal, -normalSpeed * normalDrag / (1 + normalDrag))
         .multiplyScalar(1 / (1 + skinDrag))
       this.velocity.copy(this.airVelocity).add(this.relativeAir)

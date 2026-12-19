@@ -150,7 +150,7 @@ async page => {
       const carPoint = new T.Vector3(0, .8, -2).applyMatrix4(car.mesh.matrixWorld);
       destruction.cut(car.owner.colliders[0], carPoint, new T.Vector3(0, 0, 1).applyQuaternion(car.mesh.quaternion));
       assert(car.owner.damaged && !car.body, 'damaged traffic still follows a kinematic route');
-      const frozen = car.mesh.position.clone(); city.update(50); city.stepTraffic(50);
+      const frozen = car.mesh.position.clone(); city.update(50); city.stepTraffic(lab.elapsed + 1 / 120, lab.world, lab.focus);
       assert(car.mesh.position.equals(frozen), 'traffic animation moved the damaged car');
       lab.world.step(); city.update(50);
       assert(destruction.chunks.some(chunk => chunk.owner === car.owner && chunk.body), 'car did not become physical debris');

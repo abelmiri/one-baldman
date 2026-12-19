@@ -1,6 +1,7 @@
 import { armScale, legScale } from './Proportions'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { bootShape } from './BootShape'
 import { bootLeather } from './BootLeather'
 import { fitEyes } from './Eyes'
 import { dressD100 } from './D100'
@@ -12,7 +13,7 @@ import { acquireHeroTextures } from './HeroTextures'
 type HeroPart = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> }
 
 // Costume pieces live under the physical limbs, so every detail follows both
-// the animated joints and the dynamic ragdoll without a second skeleton.
+// the animated joints and the dynamic ragdoll through the same rig.
 export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalidate = () => {}) {
   let refreshPortrait = () => {}
   const { textures, dispose } = acquireHeroTextures(() => {
@@ -116,8 +117,9 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     geometry.rotateZ(angle)
     return geometry
   }
-  replace('neck', sculptNeck(), skin)
-  const sole = material('#4f3027', .84)
+  replace('neck', new THREE.BufferGeometry(), skin)
+  const sole = material('#49312c', .84)
+  sole.vertexColors = true
   const welt = material('#af6944', .64)
   const nail = material('#d59675', .58)
   const cuffs: THREE.Object3D[] = []
@@ -175,22 +177,15 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     line(shin, gold, [[sign*.085,.115,.076],[sign*.09,.158,.067],
       [sign*.115,.134,.03],[sign*.12,.111,.008]], .006,'boot-gold-edge')
     line(shin, redDark, [[0,.14,.109],[0,.046,.108],[0,-.09,.078],[0,-.21,.077]], .003,'boot-seam')
-    const shoe = new RoundedBoxGeometry(.205,.143,.393,6,.067)
-    const points = shoe.getAttribute('position')
-    for (let i = 0; i < points.count; i++) {
-      const x = points.getX(i), y = points.getY(i), z = points.getZ(i)
-      const rise = THREE.MathUtils.smoothstep(y,-.045,.07) * Math.exp(-(((z+.1)/.124)**2))
-      points.setXYZ(i, x*(.92+.08*Math.sin(z*12)), y+.113*rise-.006, z)
-    }
-    shoe.computeVertexNormals()
-    boots.map(shoe, sign, true)
-    replace(foot, shoe, boots.material)
-    add(foot, new RoundedBoxGeometry(.21,.026,.399,4,.013), sole,0,-.078,0,'boot-sole')
-    add(foot, new RoundedBoxGeometry(.212,.01,.399,3,.005), welt,0,-.064,0,'boot-welt')
-    add(foot, new RoundedBoxGeometry(.188,.047,.132,3,.017), sole,0,-.066,-.128,'heel')
-    line(foot, redDark, [[-.098,-.042,.078],[-.086,.04,.078],[0,.08,.078],
-      [.086,.04,.078],[.098,-.042,.078]],.004,'toe-cap')
-    line(foot, redDark, [[0,.175,-.095],[0,.153,-.04],[0,.082,.07],[0,.065,.132]],.0028,'vamp-stitch')
+    const shoe = bootShape(sign)
+    boots.map(shoe.upper, sign, true)
+    replace(foot, shoe.upper, boots.material)
+    add(foot, shoe.sole, sole,0,0,0,'boot-sole')
+    add(foot, shoe.welt, welt,0,0,0,'boot-welt')
+    line(foot, redDark, [[-.1,-.052,.085],[-.098,-.01,.087],[-.077,.033,.096],
+      [0,.054,.107],[.077,.033,.096],[.098,-.01,.087],[.1,-.052,.085]],.0025,'toe-cap')
+    line(foot, redDark, [[0,.176,-.09],[0,.131,-.043],[0,.096,-.004],
+      [0,.071,.038],[0,.057,.085],[0,.054,.107]],.002,'vamp-stitch')
     line(shin, redDark, [[0,-.245,-.067],[0,-.085,-.075],[0,.046,-.108],[0,.14,-.109]],.003,'heel-stitch')
     for (const trim of parts.get(shin)!.mesh.children) {
       if (trim instanceof THREE.Mesh) {
@@ -324,6 +319,7 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     }
   }
   refreshPortrait()
+  const neck = sculptNeck(parts.get('chest')!.mesh, parts.get('neck')!.mesh, head, skin)
   const blink = fitEyes(head)
   function animateFace(dt: number, effort: number) {
     blink(dt)
@@ -373,6 +369,6 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       for (const trim of damagedTrim) trim.visible = stage < (trim.name === 'gold-suit-piping' ? 4 : 5)
       red.color.set(stage < 4 ? '#9e382e' : '#754438')
     },
-    dispose() { body.skeleton.dispose(); wear.dispose(); dispose() },
+    dispose() { neck.skeleton.dispose(); body.skeleton.dispose(); wear.dispose(); dispose() },
   }
 }

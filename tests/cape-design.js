@@ -68,6 +68,21 @@ async page => {
         transformError = Math.max(transformError, point.distanceTo(new T.Vector3().fromBufferAttribute(attribute, i)));
       }
       assert(transformError < .0001, 'cape detail did not follow cloth rotation: ' + transformError);
+      // Compare relief along the normal of a flat, uniformly scaled sheet.
+      const relief = scale => {
+        const sheet = new Float32Array(lab.capePattern.rest);
+        for (let i = 0; i < sheet.length; i += 3) {
+          sheet[i] *= scale;
+          sheet[i + 2] = 0;
+        }
+        surface.update(sheet, sheet, 1, 0);
+        let curvature = 0;
+        for (let i = count; i < attribute.count - count; i++) {
+          curvature += Math.abs(attribute.getZ(i - count) - 2 * attribute.getZ(i) + attribute.getZ(i + count));
+        }
+        return curvature;
+      };
+      assert(relief(.84) > relief(1.04) * 1.3, 'compressed cloth did not develop finer wrinkles');
       const hemHeight = () => {
         let height = 0;
         for (let column = 0; column < particles; column++) {

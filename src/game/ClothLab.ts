@@ -304,7 +304,7 @@ export class ClothLab {
     this.clothPositions = new Float32Array(positions)
     this.previousClothPositions = new Float32Array(positions)
     if (cape) {
-      this.capeSurface = new CapeSurface(COUNT, this.touchDevice ? 3 : 4)
+      this.capeSurface = new CapeSurface(this.capePattern, this.touchDevice ? 3 : 4)
       this.ragdoll.appearance.addRim(this.capeSurface.material)
       this.clothMesh = new THREE.Mesh(this.capeSurface.geometry, this.capeSurface.material)
     } else {
@@ -385,10 +385,12 @@ export class ClothLab {
     this.fastCape = fast
   }
 
+  private trafficPlayer = new THREE.Vector3()
+
   private step() {
     if (!this.world || !this.ragdoll) return
     this.elapsed += STEP
-    this.city.stepTraffic(this.elapsed)
+    this.city.stepTraffic(this.elapsed, this.world, this.ragdoll.controlFocus(this.trafficPlayer))
     this.updateMovement()
     if (this.impactDestructionUntil !== null && this.elapsed >= this.impactDestructionUntil - 1e-8) {
       this.impactDestruction = false

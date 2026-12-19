@@ -61,10 +61,15 @@ export class CapeFabric {
         ctx.rotate(angle)
         ctx.beginPath()
         ctx.moveTo(0, 0)
-        for (let i = 1; i < 32; i++) {
-          const t = i / 32
-          const length = Math.sin(Math.PI * t) * (6 + 3 * Math.sin(seed + i * 1.77) + 3 * Math.sin(i * .49))
-          ctx.lineTo(t * size, Math.max(0, length))
+        // Longer splits run up the warp from the broken hem. Side cuts
+        // shed shorter threads. Seed in fabric space so fibers stay put.
+        const depth = size * (angle === Math.PI ? .44 : .19)
+        const split = .5 + .32 * Math.sin(seed * 4.37)
+        for (let i = 1; i < 48; i++) {
+          const t = i / 48
+          const fibers = .24 + .13 * Math.sin(seed + i * 1.77) + .11 * Math.sin(i * .49 + seed)
+          const gap = Math.max(0, 1 - Math.abs(t - split) * 7)
+          ctx.lineTo(t * size, depth * Math.sin(Math.PI * t) * (fibers + gap))
         }
         ctx.lineTo(size, 0)
         ctx.closePath()
@@ -72,8 +77,8 @@ export class CapeFabric {
         ctx.strokeStyle = '#532421'
         ctx.lineWidth = 5
         ctx.stroke()
-        ctx.strokeStyle = '#ffae69'
-        ctx.lineWidth = 2
+        ctx.strokeStyle = '#cb796b'
+        ctx.lineWidth = 1.2
         ctx.stroke()
         ctx.globalCompositeOperation = 'destination-out'
         ctx.fill()

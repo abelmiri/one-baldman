@@ -18,18 +18,21 @@ export class CapePattern {
     const notch = Math.max(1, Math.min(n - 2, Math.floor(strike * n)))
     // Successive impacts open a slit at the struck side, then propagate it
     // towards the collar. Keep a strip across the top on both shoulders.
-    const lengths = [n, n - 1, n - 3, n - 5, 4, 0]
-    const hem = [10, 8, 10, 7, 9, 10, 9, 7, 10, 8, 10, 9]
     const active = new Uint8Array(count * count)
     for (let x = 0; x < n; x++) {
-      const ragged = hem[x % hem.length]
-      const limit = stage < 2 ? n : stage === 2 ? Math.min(n, ragged + 2)
-        : stage === 3 ? ragged : stage === 4 ? ragged - 4 : 0
+      // A loaded thread splits first. Adjacent runs unravel at different
+      // rates, with the original cut retained even if the next hit moves.
+      const distance = Math.abs(x - notch)
+      const grain = .5 + .32 * Math.sin(x * 2.49 + 1) + .18 * Math.sin(x * 5.13)
+      const depth = [0, 1, 4, 7, n - 2, n][stage]
+      const spread = Math.max(0, 1 - distance / (stage + .5))
+      const loss = distance === 0 ? depth : Math.round(
+        Math.max(0, stage - 1) ** 2 * (.38 + .42 * grain) + spread * depth * grain * .65)
+      const limit = stage === 5 ? 0 : Math.max(2, n - loss)
       for (let y = 0; y < n; y++) {
         const id = x * count + y
         if (previous && !previous.has(x, y)) continue
-        if (y >= limit || (x === notch && y >= lengths[stage])) continue
-        if (stage >= 3 && ((x === 2 && y === 5) || (x === n - 3 && y === 4))) continue
+        if (y >= limit) continue
         this.panels.push(id)
         this.intact[id] = 1
         active[id] = active[id + 1] = active[id + count] = active[id + count + 1] = 1

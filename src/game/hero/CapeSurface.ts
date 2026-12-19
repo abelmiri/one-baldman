@@ -17,16 +17,21 @@ export class CapeSurface {
   private particles: Float32Array
   private columns: Float32Array
   private folds: Float32Array
+  private wrinkles: Float32Array
+  private compression: Float32Array
   private rippleSines: Float32Array
   private rippleCosines: Float32Array
 
-  constructor(particleCount: number, subdivisions = SUBDIVISIONS) {
+  constructor(private pattern: CapePattern, subdivisions = SUBDIVISIONS) {
+    const particleCount = pattern.count
     this.count = (particleCount - 1) * subdivisions + 1
     // Twice as many panels across the cape resolve its narrow vertical folds.
     this.columnCount = (this.count - 1) * 2 + 1
     this.particles = new Float32Array(particleCount * particleCount * 3)
     this.columns = new Float32Array(this.columnCount * particleCount * 3)
     this.folds = new Float32Array(this.columnCount * this.count)
+    this.wrinkles = new Float32Array(this.folds.length)
+    this.compression = new Float32Array(particleCount ** 2)
     this.rippleSines = new Float32Array(this.folds.length)
     this.rippleCosines = new Float32Array(this.folds.length)
     const positions = new Float32Array(this.columnCount * this.count * 3)
@@ -60,7 +65,11 @@ export class CapeSurface {
         const valley = (1 - .54 * v) * gather + .012 * v * crease(.40 - .13 * v, .066)
         this.folds[index] = envelope * (1.45 * valley - .043
           + .014 * Math.sin(17 * u + 2 * v + 1.4 * Math.sin(7 * u - 3 * v)))
-        const ripplePhase = u * 11 - v * 6 + 1.2 * Math.sin(9 * u + 2 * v)
+        // Fine bias folds split away from the long gathers.
+        const bias = u + .034 * Math.sin(7 * v + 5 * u) + .05 * v * (u - .5)
+        this.wrinkles[index] = envelope * (.009 * Math.sin(46 * bias + 2 * Math.sin(11 * u - 3 * v))
+          + .004 * Math.sin(75 * bias - 8 * v) * Math.sin(13 * u + 5 * v))
+        const ripplePhase = u * 16 - v * 9 + 1.2 * Math.sin(9 * u + 2 * v)
         const ripple = .006 * v * v * envelope
         this.rippleSines[index] = Math.sin(ripplePhase) * ripple
         this.rippleCosines[index] = Math.cos(ripplePhase) * ripple
@@ -69,7 +78,7 @@ export class CapeSurface {
         const edge = Math.min(u, 1 - u, 1 - v)
         color.set(edge < .009 ? '#9a1923' : edge < .025 ? '#d74a45' : '#ffffff')
         // Approximate ambient occlusion inside the same narrow gathers.
-        color.multiplyScalar(1 - 14 * envelope * valley)
+        color.multiplyScalar(1 - 14 * envelope * valley - 18 * Math.max(0, this.wrinkles[index]))
         colors.set([color.r, color.g, color.b], index * 3)
         if (column < this.columnCount - 1 && row < this.count - 1) {
           indices.push(index, index + 1, index + this.count, index + 1, index + this.count + 1, index + this.count)
@@ -110,6 +119,7 @@ export class CapeSurface {
   }
 
   tear(pattern: CapePattern) {
+    this.pattern = pattern
     this.fabric.setWear(pattern)
     // Reuse the original GPU buffers. At cuts each patch only samples the four
     // particles on its own side, so interpolation cannot sew a slit back up.
@@ -132,9 +142,10 @@ export class CapeSurface {
           if (!seen[i]) {
             // Taper the loose tips inside their surviving physical panels.
             const s = x / w, t = y / h
-            const taper = hem ? t * t * (.29 + .15 * Math.sin(id)) : 0
+            const taper = hem ? t * t * (.34 + .14 * Math.sin(id)) : 0
             const u = s + taper * ((freeLeft ? 1 - s : 0) - (freeRight ? s : 0))
-            const v = t - taper * (.7 + .57 * Math.sin(s * 5.2 + id * 3.91))
+            const tip = .5 + .32 * Math.sin(id * 1.71)
+            const v = t - taper * (1.4 * Math.abs(s - tip) + .12 * (1 + Math.sin(s * 11 + id)))
             this.patches.push({ output: i * 3, a,b,c,d,u,v })
           }
           seen[i] = 1
@@ -151,13 +162,12 @@ export class CapeSurface {
   update(previous: Float32Array, current: Float32Array, alpha: number, time: number, wind = 0) {
     const attribute = this.geometry.getAttribute('position') as THREE.BufferAttribute
     const positions = attribute.array as Float32Array
-    const particleCount = Math.sqrt(current.length / 3)
     // Interpolate time once per physics particle, then evaluate the bicubic
     // surface as two four-tap passes. Scratch buffers are reused every frame.
     for (let i = 0; i < current.length; i++) {
       this.particles[i] = previous[i] + (current[i] - previous[i]) * alpha
     }
-    if (this.patches.length) {
+    if (this.pattern.stage) {
       for (const { output, a, b, c, d, u, v } of this.patches) {
         for (let axis = 0; axis < 3; axis++) {
           const p = this.particles
@@ -166,22 +176,47 @@ export class CapeSurface {
           positions[output + axis] = left * (1 - u) + right * u
         }
       }
-    } else this.interpolateIntact(positions, particleCount)
+    } else this.interpolateIntact(positions, this.pattern.count)
     this.updateNormals(positions)
     const normals = this.geometry.getAttribute('normal')
     const flutter = 1 + Math.min(1.7, wind / 17)
     const rippleSin = flutter * Math.sin(time * 1.65), rippleCos = flutter * Math.cos(time * 1.65)
-    const displace = (index: number) => {
-      const offset = this.folds[index] + this.rippleSines[index] * rippleCos + this.rippleCosines[index] * rippleSin
-      for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] += normals.array[index * 3 + axis] * offset
-    }
-    if (this.patches.length) {
-      for (const patch of this.patches) displace(patch.output / 3)
-    } else {
-      for (let i = 0; i < this.folds.length; i++) displace(i)
+    this.measureCompression()
+    const n = this.pattern.count
+    const h = (this.count - 1) / (n - 1), w = h * 2
+    for (let column = 0; column < this.columnCount; column++) {
+      const col = Math.min(Math.floor(column / w), n - 2)
+      const u = column / w - col
+      for (let row = 1; row < this.count; row++) {
+        const index = column * this.count + row
+        const cell = Math.min(Math.floor(row / h), n - 2)
+        const v = row / h - cell, a = col * n + cell
+        const slack = this.compression
+        const left = slack[a] + v * (slack[a + 1] - slack[a])
+        const right = slack[a + n] + v * (slack[a + n + 1] - slack[a + n])
+        const wrinkle = this.wrinkles[index] * (.65 + 1.35 * (left + u * (right - left)))
+        const offset = this.folds[index] + wrinkle
+          + this.rippleSines[index] * rippleCos + this.rippleCosines[index] * rippleSin
+        for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] += normals.array[index * 3 + axis] * offset
+      }
     }
     attribute.needsUpdate = true
     this.updateNormals(positions)
+  }
+
+  // Compare the chord across two weft threads to the original cut.
+  // A shorter chord leaves room for finer buckling. Never span a tear.
+  private measureCompression() {
+    const { ids, neighbors, rest } = this.pattern
+    const span = (p: Float32Array, a: number, b: number) => {
+      const x = p[a] - p[b], y = p[a + 1] - p[b + 1], z = p[a + 2] - p[b + 2]
+      return x * x + y * y + z * z
+    }
+    for (let i = 0; i < ids.length; i++) {
+      const a = neighbors[i * 4] * 3, b = neighbors[i * 4 + 1] * 3
+      const ratio = span(this.particles, a, b) / span(rest, a, b)
+      this.compression[ids[i]] = 1 - THREE.MathUtils.smoothstep(ratio, .75, 1.07)
+    }
   }
 
   private interpolateIntact(positions: Float32Array, particleCount: number) {

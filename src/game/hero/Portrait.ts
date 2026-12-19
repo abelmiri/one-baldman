@@ -105,28 +105,48 @@ export function sculptFace() {
   return geo
 }
 
-export function sculptNeck() {
-  const curve = new THREE.SplineCurve([[0,-.101],[.149,-.081],[.154,-.056],[.119,-.01],
-    [.095,.042],[.092,.111],[.086,.159],[.070,.202],[0,.226]].map(([r,y]) => new THREE.Vector2(r,y)))
+export function sculptNeck(chest: THREE.Mesh, joint: THREE.Mesh, head: THREE.Mesh, skin: THREE.Material) {
+  const curve = new THREE.SplineCurve([[0,-.101],[.152,-.081],[.143,-.056],[.111,-.01],
+    [.089,.042],[.082,.082],[.078,.119],[.055,.155],[0,.185]].map(([r,y]) => new THREE.Vector2(r,y)))
   const neck = new THREE.LatheGeometry(curve.getPoints(56),64,Math.PI)
+  const weights: number[] = [], indices: number[] = []
   const p = neck.getAttribute('position')
   const atlas = new THREE.BufferAttribute(new Float32Array(p.count*3),3)
   const profile = new THREE.BufferAttribute(new Float32Array(p.count*3),3)
   for (let i = 0; i < p.count; i++) {
     const y = p.getY(i), x = p.getX(i), z = p.getZ(i)
+    // Anchor the collar to the chest and tuck the upper rings under the jaw.
+    const collar = 1-smooth(y,-.065,.024)
+    const skull = smooth(y,.004,.119)
+    weights.push(collar,1-collar-skull,skull,0)
+    indices.push(0,1,2,0)
     const facing = z / Math.max(.001,Math.hypot(x,z))
     const row = THREE.MathUtils.clamp(481-y*1240,316,546)
-    const visibility = .78*smooth(facing,-.85,-.37)*(1-smooth(y,.063,.151))
+    const visibility = .58*smooth(facing,-.85,-.37)*(1-smooth(y,.063,.151))
     atlas.setXYZ(i,(268+910*x)/1536,1-Math.max(401,row)/1024,smooth(facing,.23,.74))
     profile.setXYZ(i,(1274-z*820)/1536,1-row/1024,visibility)
     const tendon = bell(Math.abs(x) - (.05 + y * .36),.015) * bell(y-.045,.122)
-    p.setZ(i, z*(.66+.29*smooth(y,-.036,.078)) - .008 - .024*smooth(y,0,.18)
+    p.setZ(i, z*(.66+.29*smooth(y,-.036,.078)) - .008 - .021*smooth(y,0,.14)
       + smooth(z,0,.05) * (.011*tendon + .009*bell(x,.023)*bell(y-.04,.035)))
   }
   neck.setAttribute('portrait',atlas)
   neck.setAttribute('profile',profile)
   neck.computeVertexNormals()
-  return neck
+  neck.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(indices,4))
+  neck.setAttribute('skinWeight',new THREE.Float32BufferAttribute(weights,4))
+  const bones = [chest,joint,head].map(parent => {
+    const bone = new THREE.Bone()
+    parent.add(bone)
+    return bone
+  })
+  // Inverse bind translations measured from the neck centre in the standing rig.
+  const inverses = [.285,0,-.24].map(y => new THREE.Matrix4().makeTranslation(0,y,0))
+  const mesh = new THREE.SkinnedMesh(neck,skin)
+  mesh.bind(new THREE.Skeleton(bones,inverses),new THREE.Matrix4())
+  mesh.frustumCulled = false
+  mesh.castShadow = mesh.receiveShadow = true
+  joint.add(mesh)
+  return mesh
 }
 
 // A rolled helix surrounds a recessed concha. The ear flares slightly forward

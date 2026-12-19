@@ -220,6 +220,13 @@ kbd {
 }
 .start-art { position: fixed; inset: 0 auto 0 0; width: 82%; }
 .start-art img { width: 100%; height: 100%; object-fit: cover; object-position: 48% 40%; }
+@media (prefers-reduced-motion: no-preference) {
+  .start-art { overflow: hidden; }
+  .start-art img { animation: cover-zoom 8.64s ease-in-out infinite alternate; transform-origin: 41% 32%; }
+}
+@keyframes cover-zoom {
+  to { transform: scale(1.055); }
+}
 .start-art::after {
   content: '';
   position: absolute;

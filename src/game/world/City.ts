@@ -1,3 +1,4 @@
+import { trafficRoutes, type Driver } from './Traffic'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
 import { CityTextures, type CitySurface } from './CityTextures'
@@ -45,8 +46,8 @@ export class City {
   private localStep = new THREE.Vector3()
   private travelStep = new THREE.Vector3()
   private supportRay = new RAPIER.Ray(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
-  private routePoint = new THREE.Vector3()
-  private routeTangent = new THREE.Vector3()
+  private trafficTime = 0
+  private trafficStep = 0
   private geometries: Record<Shape, THREE.BufferGeometry> = {
     bulb: new THREE.SphereGeometry(1, 8, 6), box: new THREE.BoxGeometry(1, 1, 1), sphere: new THREE.SphereGeometry(1, 8, 6),
     rock: new THREE.IcosahedronGeometry(1, 1), cylinder: new THREE.CylinderGeometry(1, 1, 1, 12),
@@ -65,7 +66,7 @@ export class City {
   private glow = new THREE.MeshBasicMaterial({ color: '#ffc773', transparent: true, opacity: 0, depthWrite: false })
   private nightLights: THREE.PointLight[] = []
   private jets: THREE.Points
-  private traffic: { mesh: THREE.Group; offset: number; speed: number; owner: Destructible; body?: RAPIER.RigidBody }[] = []
+  private traffic: { mesh: THREE.Group; driver: Driver; owner: Destructible; body?: RAPIER.RigidBody }[] = []
   private route: THREE.CurvePath<THREE.Vector3>
 
   constructor(scene: THREE.Scene, anisotropy = 1, invalidate: () => void = () => {},
@@ -748,7 +749,7 @@ export class City {
     }
     this.house(-65, 29, '#f4d59e', '#c47762')
     this.house(-64, 51, '#99c6df', '#556a7d')
-    this.house(-57, 70, '#ecc2a8', '#b56e57', -.4)
+    this.house(-57, 67, '#ecc2a8', '#b56e57', -.4)
     this.house(-29, 34, '#a8d1c5', '#546a80')
     this.house(-14, 34, '#e8c178', '#927861')
     this.house(1, 34, '#ecc1aa', '#bb6b52')
@@ -769,7 +770,7 @@ export class City {
         this.box(C.metal, x + dx, .3, 4.7, .1, .6, .5)
       }
     })
-    for (const z of [11, 52]) {
+    for (const z of [9.5, 52]) {
       for (let x = -31; x < 54; x += 10) {
         if (Math.abs(x - 17) < 7) continue
         this.tree(x, z, .7)
@@ -988,7 +989,7 @@ export class City {
           const floors = 2 + (i * 3 + side) % 4
           this.box(C.stone, 0, -.05, 0, 15, .08, 24)
           this.building(0, 0, 11, 12, floors, walls[(index + 2) % walls.length], shops)
-          this.tree(-5, 10, .72)
+          this.tree(-4, 10, .72)
           if (shops) this.bench(4, 10)
         })
       }
@@ -1046,13 +1047,15 @@ export class City {
 
   private createTraffic() {
     // Reuse the same instancing builder for each moving car, with shared geometries.
-    for (let i = 0; i < 7; i++) {
-      const owner = this.car(0, 0, ['#c26850', '#e9be59', '#d6ded4', '#668f9b', '#607c70', '#dfd2b8', '#986a64'][i], 0, false)
+    const routes = trafficRoutes((half, radius) => this.roundedRoute(half, radius))
+    const colors = ['#c26850', '#e9be59', '#d6ded4', '#668f9b', '#607c70', '#dfd2b8', '#986a64']
+    for (const [i, driver] of routes.entries()) {
+      const owner = this.car(0, 0, colors[i % colors.length], 0, false)
       const group = new THREE.Group()
       this.flush(group)
       this.root.add(group)
       owner.transform = group
-      this.traffic.push({ mesh: group, offset: i / 7, speed: i % 2 ? -1 : 1, owner })
+      this.traffic.push({ mesh: group, driver, owner })
     }
     this.update(0)
   }
@@ -1163,7 +1166,7 @@ export class City {
       for (const desc of colliders) this.destruction.register(owner, world.createCollider(desc))
     }
     for (const car of this.traffic) {
-      car.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased()
+      car.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setUserData(car.driver)
         .setTranslation(car.mesh.position.x, 0, car.mesh.position.z).setRotation(car.mesh.quaternion))
       const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(.95 * CITY_SCALE, .8 * CITY_SCALE, 2 * CITY_SCALE)
         .setTranslation(0, .8 * CITY_SCALE, 0).setFriction(.6), car.body)
@@ -1236,6 +1239,8 @@ export class City {
   }
 
   resetTraffic() {
+    this.trafficTime = 0
+    for (const car of this.traffic) car.driver.reset()
     this.update(0)
     for (const car of this.traffic) {
       if (car.owner.damaged) continue
@@ -1244,22 +1249,15 @@ export class City {
     }
   }
 
-  private sampleCar(car: (typeof this.traffic)[number], time: number) {
-    const t = ((car.offset + time * .008 * car.speed) % 1 + 1) % 1
-    const point = this.route.getPointAt(t, this.routePoint)
-    const tangent = this.route.getTangentAt(t, this.routeTangent).multiplyScalar(car.speed)
-    point.x -= tangent.z * 1.85
-    point.z += tangent.x * 1.85
-    point.multiplyScalar(CITY_SCALE)
-    return Math.atan2(tangent.x, tangent.z)
-  }
-
-  stepTraffic(time: number) {
+  stepTraffic(time: number, world: RAPIER.World, player: THREE.Vector3) {
+    this.trafficStep = time - this.trafficTime
+    this.trafficTime = time
     for (const car of this.traffic) {
       if (car.owner.damaged) continue
-      const angle = this.sampleCar(car, time)
-      car.body?.setNextKinematicTranslation(this.routePoint)
-      // The visual rotation is interpolated separately in update().
+      car.driver.step(this.trafficStep, world, this.traffic, player)
+      const p = car.driver.pose
+      const angle = Math.atan2(p.dx, p.dz)
+      car.body?.setNextKinematicTranslation({ x: p.x * CITY_SCALE, y: 0, z: p.z * CITY_SCALE })
       car.body?.setNextKinematicRotation({ x: 0, y: Math.sin(angle / 2), z: 0, w: Math.cos(angle / 2) })
     }
   }
@@ -1267,10 +1265,13 @@ export class City {
   update(time: number) {
     this.destruction.sync()
     this.water.uniforms.time.value = time
+    const alpha = this.trafficStep ? THREE.MathUtils.clamp(1 + (time - this.trafficTime) / this.trafficStep, 0, 1) : 1
     for (const car of this.traffic) {
       if (car.owner.damaged) continue
-      car.mesh.rotation.y = this.sampleCar(car, time)
-      car.mesh.position.copy(this.routePoint)
+      const { previous: a, pose: b } = car.driver
+      const lerp = THREE.MathUtils.lerp
+      car.mesh.rotation.y = Math.atan2(lerp(a.dx, b.dx, alpha), lerp(a.dz, b.dz, alpha))
+      car.mesh.position.set(lerp(a.x, b.x, alpha) * CITY_SCALE, 0, lerp(a.z, b.z, alpha) * CITY_SCALE)
     }
     if (this.streetLampPools) {
       const { mesh, owners, matrices, hidden } = this.streetLampPools

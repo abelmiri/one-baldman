@@ -1,3 +1,4 @@
+import animatedCover from '../assets/kachal-man-cover.gif'
 import cover from '../assets/kachal-man-cover.webp'
 import smallCover from '../assets/kachal-man-cover-small.webp'
 import { ControlsGuide, SettingsMenu, type MenuSettings } from './MenuControls'
@@ -10,12 +11,13 @@ export default function StartScreen({ loading, error, settings, onStart }: {
   onStart: () => void
 }) {
   return <section className="start-screen" aria-labelledby="game-title">
-    <div className="start-art">
+    <picture className="start-art">
+      <source media="(prefers-reduced-motion: no-preference)" srcSet={animatedCover} />
       <img src={cover} srcSet={`${smallCover} 864w, ${cover} 1536w`}
         sizes="(max-width: 1024px) and (orientation: portrait) 100vw, 82vw"
         fetchPriority="high" width="1536" height="1024"
         alt="کچل‌من با شنل قرمز از میان یک ساختمان بیرون می‌آید، از چشمانش لیزر می‌تابد و آوار پشت سرش پراکنده می‌شود." />
-    </div>
+    </picture>
     <div className="start-panel">
       <div className="start-content">
         <div className="start-emblem"><Wings /></div>

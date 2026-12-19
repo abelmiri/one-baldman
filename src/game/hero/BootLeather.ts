@@ -43,7 +43,7 @@ export function bootLeather(base: THREE.MeshPhysicalMaterial, textures: HeroText
         const bootY = foot ? THREE.MathUtils.clamp(666-y*194+z*104,648,692) : 531+height*115
         const bootX = foot ? 447 : 455-height*6
         creases.setXY(i, (bootX-sign*x*206)/2172,1-bootY/724)
-        uv.setXYZ(i, sample / 1536, 1 - row / 1024, .47 + .38 * THREE.MathUtils.smoothstep(z, -.04, .10))
+        uv.setXYZ(i, sample / 1536, 1 - row / 1024, foot ? .25 : .47 + .38 * THREE.MathUtils.smoothstep(z, -.04, .10))
       }
       geometry.setAttribute('leather', uv)
       geometry.setAttribute('creases', creases)
