@@ -80,13 +80,14 @@ async page => {
     const withWater=lab.renderer.domElement.toDataURL();
     const rendered=debug?pond.points:pond.surface;
     if(debug)assert(pond.pointCount>0,'no actual water particles reached the renderer');
+    assert(Math.abs(pond.points.material.uniforms.dotSize.value-(debug ? .070 : .084))<1e-8,'wrong visual particle diameter');
     rendered.visible=false;
     lab.renderer.render(lab.scene,lab.camera);
     assert(lab.renderer.domElement.toDataURL()!==withWater,'water did not change actual rendered pixels');
     rendered.visible=true;
     lab.renderer.render(lab.scene,lab.camera);
     window.inspectParkWater={lab,pond};
-    return {dynamic:true,differences,captures,bodyCount:pond.bodyCount,splashPeak,depth:pond.depth,particleCount:pond.seedCount,waterSpeed:pond.waterSpeed,ticks:pond.solver.ticks-originalTicks,state:pond.state,debug,nearOnly:true};
+    return {dynamic:true,differences,captures,bodyCount:pond.bodyCount,splashPeak,depth:pond.depth,particleCount:pond.seedCount,pointDiameter:pond.points.material.uniforms.dotSize.value,waterSpeed:pond.waterSpeed,ticks:pond.solver.ticks-originalTicks,state:pond.state,debug,nearOnly:true};
   });
   const fallbackPage=await page.context().newPage();
   await fallbackPage.addInitScript(()=>Object.defineProperty(navigator,'gpu',{get:()=>undefined,configurable:true}));

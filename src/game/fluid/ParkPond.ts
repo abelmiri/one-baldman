@@ -4,7 +4,7 @@ import type { WaterBodyPart } from '../hero/Ragdoll'
 
 type Solver = {
   readonly ticks: number
-  advance(dt: number, capsules: Float32Array, count: number, elapsed: number, hz: number): boolean
+  advance(dt: number, capsules: Float32Array, count: number, elapsed: number, hz: number, renderDelta: number, sprayHz: number): boolean
   reset(): void
   dispose(): void
 }
@@ -18,6 +18,7 @@ type PondLayout = {
 type ComputeModule = {
   MAX_WATER_BODIES: number
   POND_SPEED: number
+  POND_SURFACE_HZ: number
   densityRange: number
   pondLayout(halfX: number, halfZ: number): PondLayout
   seedPond(layout: PondLayout, inside: (x:number,z:number)=>boolean): Float32Array
@@ -146,6 +147,9 @@ void main() {
   #include <colorspace_fragment>
 }
 `
+// Visual point diameters only. Keep the MLS-MPM particle mass and reconstruction kernel unchanged.
+const PARTICLE_VIEW_DIAMETER=.070
+const SPRAY_VIEW_DIAMETER=.084
 const SPLASH_CAPACITY=384
 const STRIDE=10
 
@@ -186,6 +190,8 @@ export class ParkPond {
   private pondDepth = 0
   private seedCount = 0
   private waterSpeed = 2
+  private surfaceHz = 60
+  private lastDraw = 0
   private points?: THREE.Points<THREE.BufferGeometry,THREE.ShaderMaterial>
   private pointCount = 0
   private bodyCount = 0
@@ -237,7 +243,7 @@ export class ParkPond {
     this.active=Boolean(near)
     this.reduced=reduced
     this.syncVisibility()
-    if(!near||!parts) { this.tracks.clear();this.sampleDelta=0;return }
+    if(!near||!parts) { this.tracks.clear();this.sampleDelta=0;this.lastDraw=0;return }
     if(!this.solver){
       if(!this.loading)void this.connect()
       return
@@ -245,7 +251,10 @@ export class ParkPond {
     if(!this.inspectParticles)this.animateSplash(delta*this.waterSpeed)
     this.sampleDelta=Math.min(.10,this.sampleDelta+delta)
     this.bodyCount=this.packCapsules(parts)
-    if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.reduced?12:20)){
+    const now=performance.now()
+    const renderDelta=this.lastDraw?Math.min(.067,(now-this.lastDraw)/1000):1/this.surfaceHz
+    this.lastDraw=now
+    if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.surfaceHz,renderDelta,this.reduced?20:30)){
       for(const track of this.tracks.values()){
         track.lastA.copy(track.a);track.lastB.copy(track.b);track.synced=true
       }
@@ -299,6 +308,7 @@ export class ParkPond {
   reset() {
     this.tracks.clear()
     this.sampleDelta=0
+    this.lastDraw=0
     this.pointCount=0
     this.spray.fill(0)
     this.sprayCursor=0;this.spawnVersion=0
@@ -317,6 +327,7 @@ export class ParkPond {
       if(this.disposed)return
       const layout=module.pondLayout(this.half.x,this.half.y)
       this.pondDepth=layout.depth
+      this.surfaceHz=module.POND_SURFACE_HZ
       this.waterSpeed=this.options.get('pondSpeed')==='1'?1:module.POND_SPEED
       const [w,h]=layout.bank
       const boundary=new Float32Array(w*h*4)
@@ -390,7 +401,7 @@ export class ParkPond {
     geometry.setDrawRange(0,0)
     const material=new THREE.ShaderMaterial({vertexShader:DOT_VERTEX,fragmentShader:DOT_FRAGMENT,
       transparent:true,depthWrite:false,
-      uniforms:{viewHeight:{value:600},dotSize:{value:this.inspectParticles ? .10 : .12},waterColor:{value:new THREE.Color(this.inspectParticles?0x55d8e9:0xa8ebee)}}})
+      uniforms:{viewHeight:{value:600},dotSize:{value:this.inspectParticles ? PARTICLE_VIEW_DIAMETER : SPRAY_VIEW_DIAMETER},waterColor:{value:new THREE.Color(this.inspectParticles?0x55d8e9:0xa8ebee)}}})
     this.points=new THREE.Points(geometry,material)
     this.points.name=this.inspectParticles?'Pond particle inspection':'Pond airborne water particles'
     this.points.matrix.copy(this.transform)

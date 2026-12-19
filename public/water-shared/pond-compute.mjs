@@ -5,9 +5,11 @@ export {MAX_WATER_BODIES,densityRange}
 export const SHALLOW_DEPTH=0.56
 export const POND_DEPTH=SHALLOW_DEPTH*2
 export const POND_SPEED=2
+export const POND_SURFACE_HZ=60
 export const CONTACT_TUNING=Object.freeze({gain:1.58, damping:1.10})
 const STEP=1/90
 const MAX_STEPS=6
+const MAX_IN_FLIGHT=2
 const WAVE_RATE=1.12
 
 // All solver and rendering coordinates are game metres. The rectangular grid
@@ -110,13 +112,16 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
   const HEADER=32
   const sprayBytes=HEADER+SPRAY_MAX*32
   const spray=showParticles?null:create(sprayBytes,u.STORAGE|u.COPY_DST|u.COPY_SRC)
-  const staging=create(PADDED_BYTES+(showParticles?seed.byteLength:sprayBytes),u.COPY_DST|u.MAP_READ)
+  const staging=Array.from({length:MAX_IN_FLIGHT+1},()=>({
+    buffer:create(PADDED_BYTES+(showParticles?seed.byteLength:sprayBytes),u.COPY_DST|u.MAP_READ),busy:false
+  }))
   const bodyBuffer=create(MAX_WATER_BODIES*64,u.STORAGE|u.COPY_DST)
   const uniform=create(64,u.UNIFORM|u.COPY_DST)
   const params=new Float32Array(16)
   const zeros=new Float32Array(seed.length)
   const zeroAffine=new Float32Array(count*12)
-  let disposed=false, ready=false, busy=false, read=0, generation=0, debt=0, since=1, ticks=0
+  let disposed=false, ready=false, inFlight=0, read=0, generation=0, debt=0, since=1, sinceSpray=1, ticks=0
+  let nextSerial=0, delivered=0
   const destroy=()=>{if(!disposed){disposed=true;device.destroy()}}
   function fault(error) {
     if(disposed)return
@@ -152,7 +157,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
     function reset() {
       if(disposed)return
       generation++
-      read=0;debt=0;since=1;ticks=0
+      read=0;debt=0;since=1;sinceSpray=1;ticks=0
       for(let i=0;i<2;i++){
         device.queue.writeBuffer(positions[i],0,seed)
         device.queue.writeBuffer(velocities[i],0,zeros)
@@ -160,14 +165,18 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
       device.queue.writeBuffer(affine,0,zeroAffine)
     }
     reset()
-    function advance(delta, capsules, bodyCount, sampleDelta, uploadHz) {
+    function advance(delta, capsules, bodyCount, sampleDelta, uploadHz, renderDelta=delta, sprayHz=uploadHz) {
       if(disposed)return false
       debt=Math.min(debt+delta*speed,STEP*MAX_STEPS)
-      since+=delta
-      if(busy)return false
+      since+=renderDelta
+      sinceSpray+=renderDelta
+      if(inFlight>=MAX_IN_FLIGHT)return false
       const steps=Math.min(MAX_STEPS,Math.floor((debt+1e-9)/STEP))
-      const publish=since>=1/uploadHz-1e-6
-      if(!steps&&!publish)return false
+      // Publish on the display clock (also during slow-motion effects).
+      // The tolerance absorbs refresh jitter without doubling the upload rate.
+      const slot=since>=1/uploadHz-0.0024?staging.find(entry=>!entry.busy):undefined
+      const publishSpray=Boolean(slot&&spray)&&sinceSpray>=1/sprayHz-0.00042
+      if(!steps&&!slot)return false
       debt=Math.max(0,debt-steps*STEP)
       params[0]=STEP
       params[1]=bodyCount
@@ -204,8 +213,8 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
         pass.end()
         read=1-read;ticks++
       }
-      if(publish){
-        since%=1/uploadHz
+      if(slot){
+        since=Math.max(0,since-1/uploadHz)%(1/uploadHz)
         enc.clearBuffer(densityGrid)
         const run=(pipeline,bind,n)=>{
           const pass=enc.beginComputePass()
@@ -213,34 +222,37 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
         }
         run(deposit,depositGroups[read],groups)
         run(pack,packGroup,Math.ceil(PADDED_BYTES/256))
-        enc.copyBufferToBuffer(packed,0,staging,0,PADDED_BYTES)
+        enc.copyBufferToBuffer(packed,0,slot.buffer,0,PADDED_BYTES)
         if(showParticles){
-          enc.copyBufferToBuffer(positions[read],0,staging,PADDED_BYTES,seed.byteLength)
-        }else{
+          enc.copyBufferToBuffer(positions[read],0,slot.buffer,PADDED_BYTES,seed.byteLength)
+        }else if(publishSpray){
+          sinceSpray=Math.max(0,sinceSpray-1/sprayHz)%(1/sprayHz)
           enc.clearBuffer(spray)
           run(splash,sprayGroups[read],groups)
-          enc.copyBufferToBuffer(spray,0,staging,PADDED_BYTES,sprayBytes)
+          enc.copyBufferToBuffer(spray,0,slot.buffer,PADDED_BYTES,sprayBytes)
         }
       }
       const version=generation
-      busy=true
+      const serial=++nextSerial
+      inFlight++
+      if(slot)slot.busy=true
       device.queue.submit([enc.finish()])
-      if(publish){
-        staging.mapAsync(GPUMapMode.READ).then(()=>{
+      if(slot){
+        slot.buffer.mapAsync(GPUMapMode.READ).then(()=>{
           try {
-            if(!disposed&&version===generation){
-              const mapped=staging.getMappedRange()
+            if(!disposed&&version===generation&&serial>delivered){
+              delivered=serial
+              const mapped=slot.buffer.getMappedRange()
               const density=new Uint8Array(mapped,0,BYTES)
-              const n=showParticles?count:Math.min(SPRAY_MAX,new Uint32Array(mapped,PADDED_BYTES,1)[0])
+              const n=showParticles?count:publishSpray?Math.min(SPRAY_MAX,new Uint32Array(mapped,PADDED_BYTES,1)[0]):0
               const points=new Float32Array(mapped,PADDED_BYTES+(showParticles?0:HEADER),n*(showParticles?4:8))
               onDensity(density,points)
             }
           } finally {
-            staging.unmap()
-            busy=false
+            slot.buffer.unmap()
           }
-        }).catch(fault)
-      }else device.queue.onSubmittedWorkDone().then(()=>{busy=false},fault)
+        }).catch(fault).finally(()=>{slot.busy=false;inFlight--})
+      }else device.queue.onSubmittedWorkDone().catch(fault).finally(()=>{inFlight--})
       return steps>0
     }
     ready=true
