@@ -5,9 +5,10 @@ export const MAX_WATER_BODIES = 24
 export const PARAMS = 'struct Params { sim: vec4f, ball: vec4f, ballVelocity: vec4f, view: vec4f };'
 
 // Game-only: sampled signed distance and inward normal for the irregular pond.
-const bankShader = bankSize => /* wgsl */ `
+const bankShader = (bankSize,tuning) => /* wgsl */ `
 @group(0) @binding(7) var<storage,read> banks: array<vec4f>;
 const bankSize=vec2i(${bankSize.join(",")});
+const contactGain=${tuning.gain.toFixed(5)};
 fn bank(q: vec3f)->vec4f {
   let local=clamp((q.xz-lo.xz)/(hi.xz-lo.xz),vec2f(0),vec2f(1));
   let x=local*vec2f(bankSize-1);
@@ -40,7 +41,7 @@ fn bodyHit(x:vec3f)->BodyHit {
     let a=limb.a.xyz; let b=limb.b.xyz;
     let oldA=limb.previousA.xyz; let oldB=limb.previousB.xyz;
     let radius=max(limb.a.w,dx*0.32);
-    let band=radius+dx*0.82;
+    let band=radius+dx*(0.82+(contactGain-1.0)*0.40);
     let lower=min(min(a,b),min(oldA,oldB))-band;
     let upper=max(max(a,b),max(oldA,oldB))+band;
     if(any(x<lower)||any(x>upper)){continue;}
@@ -64,15 +65,21 @@ fn bounceBody(v:vec3f,n:vec3f,bodyVelocity:vec3f)->vec3f {
 }
 fn bodyMomentum(x:vec3f,v:vec3f)->vec3f {
   let h=bodyHit(x);
-  if(h.distance>=dx*0.70){return v;}
+  let moving=smoothstep(0.12,1.45,length(h.velocity));
+  let extra=(contactGain-1.0)*moving;
+  let reach=dx*(0.70+0.40*extra);
+  if(h.distance>=reach){return v;}
   let n=bodyNormal(x,h);
-  let w=1.0-smoothstep(0.0,dx*0.70,h.distance);
+  let w=1.0-smoothstep(0.0,reach,h.distance);
   let contact=bounceBody(v,n,h.velocity);
   let relative=h.velocity-v;
   let tangential=relative-n*dot(relative,n);
-  // Zero restitution and a little boundary drag. A fast limb moves nearby
-  // fluid through contact; there is no programmed upward kick.
-  return mix(v,contact,w)+tangential*(min(0.18,p.sim.x*6.0)*w);
+  // The extra pressure only exists while a moving limb advances into the
+  // liquid. No acceleration when standing still and no imposed vertical jet.
+  let approach=max(0.0,dot(h.velocity,n));
+  let pressure=min(5.5,min(approach*1.30,max(0.0,dot(relative,n))))*extra*w;
+  let drag=min(0.24,p.sim.x*(6.0+extra*4.0))*w;
+  return mix(v,contact,w)+n*pressure+tangential*drag;
 }
 fn collideParticle(q:vec3f,v:vec3f)->mat2x3f {
   let h=bodyHit(q);
@@ -98,7 +105,7 @@ export const makeMpmShader = (uniforms, count, game) => uniforms + '\n' + [
 `const origin=${f3(game?.origin??labGrid.origin)};`,
 `const lo=${f3(game?.lo??labGrid.lo)}; const hi=${f3(game?.hi??labGrid.hi)};`,
 `const dims=vec3i(${(game?.dims??labGrid.dims).join(',')});`,
-...(game?[bankShader(game.bank)]:[]),
+...(game?[bankShader(game.bank,game.tuning)]:[]),
 'const gridCount= u32(dims.x*dims.y*dims.z);',
 'fn idx(c:vec3i)->u32 {return u32(c.x+dims.x*(c.y+dims.y*c.z));}',
 'fn valid(c:vec3i)->bool {return all(c>=vec3i(0))&&all(c<dims);}',
@@ -138,6 +145,7 @@ export const makeMpmShader = (uniforms, count, game) => uniforms + '\n' + [
 '  let node=vec3i(i32(k)%dims.x,(i32(k)/dims.x)%dims.y,i32(k)/(dims.x*dims.y));',
 '  let x=origin+dx*vec3f(node);',
 '  var v=vec3f(f32(atomicLoad(&grid[k].x)),f32(atomicLoad(&grid[k].y)),f32(atomicLoad(&grid[k].z)))/f32(mass);',
+...(game?[`  v*=exp(-p.sim.x*${game.tuning.damping.toFixed(5)});`]:[]),
 '  v.y-=9.81*p.sim.w*p.sim.w*p.sim.x;',
 game?'  v=bodyMomentum(x,v);':'  v=hit(x,v,p.ball.w+dx*0.36);',
 '  for(var a=0u;a<3u;a++){',

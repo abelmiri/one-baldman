@@ -5,18 +5,19 @@ export {MAX_WATER_BODIES,densityRange}
 export const SHALLOW_DEPTH=0.56
 export const POND_DEPTH=SHALLOW_DEPTH*2
 export const POND_SPEED=2
+export const CONTACT_TUNING=Object.freeze({gain:1.58, damping:1.10})
 const STEP=1/90
 const MAX_STEPS=6
 const WAVE_RATE=1.12
 
 // All solver and rendering coordinates are game metres. The rectangular grid
 // encloses the pond; the sampled bank clips it to the irregular outline.
-export function pondLayout(halfX,halfZ,depth=POND_DEPTH){
+export function pondLayout(halfX,halfZ,depth=POND_DEPTH,tuning=CONTACT_TUNING){
   const lo=[-halfX,0,-halfZ], hi=[halfX,Math.max(3,depth+2.25),halfZ]
   const cell=0.48, spacing=0.34
   const span=hi.map((x,i)=>x-lo[i])
   return {
-    lo,hi,depth,cell,origin:lo.map(x=>x-cell*2),
+    lo,hi,depth,cell,tuning,origin:lo.map(x=>x-cell*2),
     dims:span.map(x=>Math.ceil(x/cell)+5),
     bank:[Math.ceil(span[0]/.32)+1,Math.ceil(span[2]/.32)+1],
     field:{size:span.map(x=>Math.ceil(x/spacing)+5),origin:lo.map(x=>x-spacing*2),spacing,support:.70}
