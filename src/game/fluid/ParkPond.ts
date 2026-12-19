@@ -3,11 +3,13 @@ import { GROUND_HEIGHT } from '../world/cityLayout'
 import type { WaterBodyPart } from '../hero/Ragdoll'
 
 type Solver = {
+  readonly ticks: number
   advance(dt: number, capsules: Float32Array, count: number, elapsed: number, hz: number): boolean
   reset(): void
   dispose(): void
 }
 type PondLayout = {
+  depth: number
   lo: [number,number,number]
   hi: [number,number,number]
   bank: [number,number]
@@ -15,10 +17,12 @@ type PondLayout = {
 }
 type ComputeModule = {
   MAX_WATER_BODIES: number
+  POND_SPEED: number
   densityRange: number
   pondLayout(halfX: number, halfZ: number): PondLayout
+  seedPond(layout: PondLayout, inside: (x:number,z:number)=>boolean): Float32Array
   createPond(seed: Float32Array, bank: Float32Array, onDensity: (data: Uint8Array, points: Float32Array) => void,
-    onLost: (error: unknown) => void, showParticles: boolean, layout: PondLayout): Promise<Solver | null>
+    onLost: (error: unknown) => void, showParticles: boolean, layout: PondLayout, speed: number): Promise<Solver | null>
 }
 
 const VERTEX = /* glsl */ `
@@ -119,25 +123,32 @@ void main() {
 
 const DOT_VERTEX = /* glsl */ `
 uniform float viewHeight, dotSize;
+attribute vec2 drop;
+varying float opacity;
 void main() {
   vec4 eye=modelViewMatrix*vec4(position,1.);
   gl_Position=projectionMatrix*eye;
-  gl_PointSize=clamp(dotSize*viewHeight/max(0.1,-eye.z),1.2,12.);
+  gl_PointSize=clamp(dotSize*drop.x*viewHeight/max(0.1,-eye.z),1.0,15.);
+  opacity=drop.y;
 }
 `
 const DOT_FRAGMENT = /* glsl */ `
 uniform vec3 waterColor;
+varying float opacity;
 void main() {
   vec2 p=gl_PointCoord*2.-1.;
   float r=dot(p,p);
   if(r>=1.)discard;
   vec3 n=vec3(p,sqrt(max(0.,1.-r)));
   float light=max(0.,dot(n,normalize(vec3(-.4,.55,.75))));
-  gl_FragColor=vec4(waterColor*(.44+light*.8),1.-smoothstep(.63,1.,r));
+  gl_FragColor=vec4(waterColor*(.44+light*.8),opacity*(1.-smoothstep(.53,1.,r)));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `
+const SPLASH_CAPACITY=384
+const STRIDE=10
+
 type CapsuleTrack = { a: THREE.Vector3, b: THREE.Vector3, lastA: THREE.Vector3, lastB: THREE.Vector3, synced: boolean }
 
 /** Signed distance and inward direction for both the MLS-MPM bank and the visible water. */
@@ -167,7 +178,14 @@ export class ParkPond {
   private readonly bufferSize = new THREE.Vector2()
   private capsuleData = new Float32Array(0)
   private sampleDelta = 0
-  private readonly inspectParticles = new URLSearchParams(window.location.search).get('pondParticles') === '1'
+  private readonly options = new URLSearchParams(window.location.search)
+  private readonly inspectParticles = this.options.get('pondParticles') === '1'
+  private readonly spray = new Float32Array(SPLASH_CAPACITY*STRIDE)
+  private sprayCursor = 0
+  private spawnVersion = 0
+  private pondDepth = 0
+  private seedCount = 0
+  private waterSpeed = 2
   private points?: THREE.Points<THREE.BufferGeometry,THREE.ShaderMaterial>
   private pointCount = 0
   private bodyCount = 0
@@ -207,6 +225,8 @@ export class ParkPond {
     parent.add(this.bed)
   }
 
+  get depth() { return this.pondDepth }
+
   get state() { return this.failed?'fallback':this.active&&this.hasSample?'volumetric':this.loading?'loading':'idle' }
 
   update(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string,WaterBodyPart> | undefined, reduced: boolean) {
@@ -222,6 +242,7 @@ export class ParkPond {
       if(!this.loading)void this.connect()
       return
     }
+    if(!this.inspectParticles)this.animateSplash(delta*this.waterSpeed)
     this.sampleDelta=Math.min(.10,this.sampleDelta+delta)
     this.bodyCount=this.packCapsules(parts)
     if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.reduced?12:20)){
@@ -279,6 +300,8 @@ export class ParkPond {
     this.tracks.clear()
     this.sampleDelta=0
     this.pointCount=0
+    this.spray.fill(0)
+    this.sprayCursor=0;this.spawnVersion=0
     this.hasSample=false
     this.solver?.reset()
     this.syncVisibility()
@@ -293,6 +316,8 @@ export class ParkPond {
       const module: ComputeModule=await import(/* @vite-ignore */ url)
       if(this.disposed)return
       const layout=module.pondLayout(this.half.x,this.half.y)
+      this.pondDepth=layout.depth
+      this.waterSpeed=this.options.get('pondSpeed')==='1'?1:module.POND_SPEED
       const [w,h]=layout.bank
       const boundary=new Float32Array(w*h*4)
       const mask=new Uint8Array(w*h)
@@ -302,32 +327,25 @@ export class ParkPond {
         boundary.set(a,i*4)
         mask[i]=Math.round(255*THREE.MathUtils.clamp(a[0]/.9+.5,0,1))
       }
-      const particles: number[]=[]
-      const spacing=.39
-      let row=0
-      for(let y=0;y<2;y++)for(let z=-this.half.y;z<this.half.y;z+=spacing*.90){
-        for(let x=-this.half.x;x<this.half.x;x+=spacing){
-          const a=x+((row+y)%2)*spacing*.5, b=z+y*spacing*.23
-          if(shorelineAt(a,b,this.localOutline)[0]>.19)particles.push(a,.17+y*.28,b,1)
-        }
-        row++
-      }
+      const particles=module.seedPond(layout,(x,z)=>shorelineAt(x,z,this.localOutline)[0]>.19)
+      this.seedCount=particles.length/4
       this.capsuleData=new Float32Array(module.MAX_WATER_BODIES*16)
-      const engine=await module.createPond(new Float32Array(particles),boundary,(data,points)=>{
+      const engine=await module.createPond(particles,boundary,(data,points)=>{
         const texture=this.texture, payload=texture?.image.data
         if(this.disposed||!texture||!payload)return
         payload.set(data)
         texture.needsUpdate=true
-        this.setPoints(points)
+        if(this.inspectParticles)this.setPoints(points)
+        else this.spawnSplash(points)
         this.hasSample=true
         this.syncVisibility()
         if(this.active)this.invalidate()
-      },()=>this.useFallback(),this.inspectParticles,layout)
+      },()=>this.useFallback(),this.inspectParticles,layout,this.waterSpeed)
       if(this.disposed){engine?.dispose();return}
       if(!engine){this.useFallback();return}
       this.solver=engine
       this.makeSurface(module,layout,mask,w,h)
-      this.makePoints(this.inspectParticles?particles.length/4:160)
+      this.makePoints(this.inspectParticles?this.seedCount:SPLASH_CAPACITY)
     }catch {
       this.useFallback()
     }finally {this.loading=false}
@@ -368,10 +386,11 @@ export class ParkPond {
   private makePoints(capacity: number) {
     const geometry=new THREE.BufferGeometry()
     geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage))
+    geometry.setAttribute('drop',new THREE.BufferAttribute(new Float32Array(capacity*2),2).setUsage(THREE.DynamicDrawUsage))
     geometry.setDrawRange(0,0)
     const material=new THREE.ShaderMaterial({vertexShader:DOT_VERTEX,fragmentShader:DOT_FRAGMENT,
       transparent:true,depthWrite:false,
-      uniforms:{viewHeight:{value:600},dotSize:{value:this.inspectParticles ? .11 : .065},waterColor:{value:new THREE.Color(this.inspectParticles?0x55d8e9:0xa8ebee)}}})
+      uniforms:{viewHeight:{value:600},dotSize:{value:this.inspectParticles ? .10 : .12},waterColor:{value:new THREE.Color(this.inspectParticles?0x55d8e9:0xa8ebee)}}})
     this.points=new THREE.Points(geometry,material)
     this.points.name=this.inspectParticles?'Pond particle inspection':'Pond airborne water particles'
     this.points.matrix.copy(this.transform)
@@ -387,11 +406,72 @@ export class ParkPond {
 
   private setPoints(data: Float32Array) {
     if(!this.points)return
-    const position=this.points.geometry.getAttribute('position')
+    const geometry=this.points.geometry
+    const position=geometry.getAttribute('position'), drop=geometry.getAttribute('drop')
     this.pointCount=Math.min(position.count,data.length/4)
-    for(let i=0;i<this.pointCount;i++)position.setXYZ(i,data[i*4],data[i*4+1],data[i*4+2])
-    position.needsUpdate=true
-    this.points.geometry.setDrawRange(0,this.pointCount)
+    for(let i=0;i<this.pointCount;i++){
+      position.setXYZ(i,data[i*4],data[i*4+1],data[i*4+2]);drop.setXY(i,1,1)
+    }
+    position.needsUpdate=true;drop.needsUpdate=true
+    geometry.setDrawRange(0,this.pointCount)
+  }
+
+  private spawnSplash(samples: Float32Array) {
+    const count=samples.length/8
+    if(!count)return
+    // Spread the render-only droplets across the actual rising source samples.
+    // No splash is emitted outside the physical contact region.
+    const stride=Math.max(1,Math.ceil(count/30))
+    const turn=this.spawnVersion++
+    for(let i=turn%stride;i<count;i+=stride){
+      const j=i*8
+      const impact=samples[j+7]
+      // One rising source can break into a few smaller droplets at a hard hit.
+      const split=impact>.72?3:impact>.36?2:1
+      for(let child=0;child<split;child++){
+        const p=(this.sprayCursor++%SPLASH_CAPACITY)*STRIDE
+        const hash=((i+1)*1987+(turn+7)*7919+(child+1)*181)%101/101
+        const angle=(hash+turn*.381966)*Math.PI*2
+        const naturalSpeed=Math.hypot(samples[j+4],samples[j+5],samples[j+6])
+        const scatter=Math.min(1.0,.11+naturalSpeed*.075+impact*.53)
+        this.spray[p]=samples[j]+Math.cos(angle)*.055
+        this.spray[p+1]=samples[j+1]+.06
+        this.spray[p+2]=samples[j+2]+Math.sin(angle)*.055
+        this.spray[p+3]=samples[j+4]+Math.cos(angle)*scatter
+        this.spray[p+4]=Math.min(6,samples[j+5]*(1.25+.40*hash)+.42+impact*.62)
+        this.spray[p+5]=samples[j+6]+Math.sin(angle)*scatter
+        this.spray[p+6]=.43+hash*.34
+        this.spray[p+7]=.52+hash*.91
+        this.spray[p+8]=this.spray[p+6]
+        this.spray[p+9]=samples[j+1]
+      }
+    }
+  }
+
+  private animateSplash(dt: number) {
+    if(!this.points||dt<=0)return
+    const geometry=this.points.geometry
+    const position=geometry.getAttribute('position'), drop=geometry.getAttribute('drop')
+    let count=0
+    for(let p=0;p<this.spray.length;p+=STRIDE){
+      if(this.spray[p+6]<=0)continue
+      this.spray[p+6]-=dt
+      this.spray[p+4]-=9.81*dt
+      this.spray[p]+=this.spray[p+3]*dt
+      this.spray[p+1]+=this.spray[p+4]*dt
+      this.spray[p+2]+=this.spray[p+5]*dt
+      if(this.spray[p+1]<this.spray[p+9]-.045&&this.spray[p+4]<0){
+        this.spray[p+6]=0;continue
+      }
+      if(this.spray[p+6]<=0)continue
+      const fade=Math.min(1,this.spray[p+6]/Math.min(.16,this.spray[p+8]))
+      position.setXYZ(count,this.spray[p],this.spray[p+1],this.spray[p+2])
+      drop.setXY(count++,this.spray[p+7],fade)
+    }
+    this.pointCount=count
+    position.needsUpdate=true;drop.needsUpdate=true
+    geometry.setDrawRange(0,count)
+    if(this.active&&this.hasSample)this.points.visible=count>0
   }
 
   private useFallback() {

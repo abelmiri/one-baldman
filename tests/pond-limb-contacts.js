@@ -3,7 +3,7 @@
 async page => page.evaluate(async () => {
   const module=await import('/water-shared/pond-compute.mjs');
   const {lab}=window.inspectParkWater;
-  const layout=module.pondLayout(2.5,2.5);
+  const layout=module.pondLayout(2.5,2.5,module.SHALLOW_DEPTH);
   const [w,h]=layout.bank;
   const banks=new Float32Array(w*h*4);
   for(let i=0;i<w*h;i++)banks[i*4]=1;
@@ -13,7 +13,7 @@ async page => page.evaluate(async () => {
   let resolveSample,rejectSample;
   const solver=await module.createPond(new Float32Array(seed),banks,(_density,positions)=>{
     resolveSample?.(positions.slice());
-  },error=>rejectSample?.(error),true,layout);
+  },error=>rejectSample?.(error),true,layout,1);
   if(!solver)throw Error('WebGPU unavailable for contact test');
   const caps=new Float32Array(module.MAX_WATER_BODIES*16);
   const dt=1/30;

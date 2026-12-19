@@ -2,40 +2,94 @@ import {MAX_WATER_BODIES, PARAMS, makeMpmShader} from './mls-mpm.mjs'
 import {densityRange, makeFieldShader, makeFieldPackShader} from './fluid-field.mjs'
 
 export {MAX_WATER_BODIES,densityRange}
+export const SHALLOW_DEPTH=0.56
+export const POND_DEPTH=SHALLOW_DEPTH*2
+export const POND_SPEED=2
 const STEP=1/90
+const MAX_STEPS=6
 const WAVE_RATE=1.12
 
 // All solver and rendering coordinates are game metres. The rectangular grid
 // encloses the pond; the sampled bank clips it to the irregular outline.
-export function pondLayout(halfX,halfZ){
-  const lo=[-halfX,0,-halfZ], hi=[halfX,3.0,halfZ]
+export function pondLayout(halfX,halfZ,depth=POND_DEPTH){
+  const lo=[-halfX,0,-halfZ], hi=[halfX,Math.max(3,depth+2.25),halfZ]
   const cell=0.48, spacing=0.34
   const span=hi.map((x,i)=>x-lo[i])
   return {
-    lo,hi,cell,origin:lo.map(x=>x-cell*2),
+    lo,hi,depth,cell,origin:lo.map(x=>x-cell*2),
     dims:span.map(x=>Math.ceil(x/cell)+5),
     bank:[Math.ceil(span[0]/.32)+1,Math.ceil(span[2]/.32)+1],
     field:{size:span.map(x=>Math.ceil(x/spacing)+5),origin:lo.map(x=>x-spacing*2),spacing,support:.70}
   }
 }
 
+// The same per-layer spacing is used at both depths; deeper water has more
+// material samples, not larger particles or a vertically stretched mesh.
+export function seedPond(layout, inside){
+  const particles=[]
+  const spacing=.39, layer=.28
+  const columns=Math.round(layout.depth/layer)
+  let row=0
+  for(let y=0;y<columns;y++)for(let z=layout.lo[2];z<layout.hi[2];z+=spacing*.90){
+    for(let x=layout.lo[0];x<layout.hi[0];x+=spacing){
+      const a=x+((row+y)%2)*spacing*.5,b=z+(y%2)*spacing*.23
+      if(inside(a,b))particles.push(a,.17+y*layer,b,1)
+    }
+    row++
+  }
+  return new Float32Array(particles)
+}
+
 const SPRAY_MAX=160
-const sprayCode=/* wgsl */ `
-struct Splash { count:atomic<u32>, reserved:vec3u, entries:array<vec4f> };
+const sprayCode=({depth,field})=>PARAMS + '\n' + /* wgsl */ `
+struct Droplet { position:vec4f, velocity:vec4f };
+struct Splash { count:atomic<u32>, reserved:vec3u, entries:array<Droplet> };
 @group(0) @binding(0) var<storage,read> positions:array<vec4f>;
 @group(0) @binding(1) var<storage,read> velocities:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> splash:Splash;
+@group(0) @binding(3) var<uniform> p:Params;
+@group(0) @binding(4) var<storage,read> density:array<u32>;
+const fieldSize=vec3i(${field.size.join(',')});
+const source=vec3f(${field.origin.map(x=>x.toFixed(5)).join(',')});
+const cell=${field.spacing.toFixed(5)};
+fn mass(x:i32,y:i32,z:i32)->f32 {
+  return f32(density[u32(x+fieldSize.x*(y+fieldSize.y*z))])/8192.0;
+}
+fn layerDensity(a:vec3i,b:vec3i,weight:vec3f,y:i32)->f32 {
+  return mix(mix(mass(a.x,y,a.z),mass(b.x,y,a.z),weight.x),
+    mix(mass(a.x,y,b.z),mass(b.x,y,b.z),weight.x),weight.z);
+}
+fn surfaceAt(x:vec3f)->f32 {
+  let q=clamp((x-source)/cell,vec3f(0),vec3f(fieldSize-1));
+  let a=vec3i(floor(q)); let b=min(a+1,fieldSize-1);
+  let f=fract(q);
+  var previous=layerDensity(a,b,f,a.y);
+  for(var j=a.y+1;j<=min(a.y+4,fieldSize.y-1);j++){
+    let next=layerDensity(a,b,f,j);
+    if(previous>=1.70&&next<1.70){
+      let k=clamp((previous-1.70)/max(0.0001,previous-next),0.0,1.0);
+      return max(x.y,source.y+(f32(j-1)+k)*cell);
+    }
+    previous=next;
+  }
+  return x.y;
+}
 @compute @workgroup_size(64) fn activeDroplets(@builtin(global_invocation_id) gid:vec3u) {
   let i=gid.x;
-  if(i>=arrayLength(&positions)){return;}
+  if(i>=arrayLength(&positions)||p.sim.y==0.0){return;}
   let pt=positions[i]; let v=velocities[i];
-  if(pt.y<0.35||(v.y<0.60&&pt.y<0.65)){return;}
+  if(pt.y<${(depth*.60).toFixed(4)}||v.y<0.47){return;}
+  if(any(pt.xz<p.ballVelocity.xz-vec2f(0.80))||any(pt.xz>p.view.xz+vec2f(0.80))){return;}
+  let top=surfaceAt(pt.xyz);
+  // Only break off droplets from rising particles close to the water-air
+  // interface, not from fluid churn below the visible surface.
+  if(top-pt.y>0.52){return;}
   let slot=atomicAdd(&splash.count,1u);
-  if(slot<${SPRAY_MAX}u){splash.entries[slot]=vec4f(pt.xyz,clamp(0.6+length(v.xyz)*0.2,0.6,1.8));}
+  if(slot<${SPRAY_MAX}u){splash.entries[slot]=Droplet(vec4f(pt.x,top,pt.z,1.0),vec4f(v.xyz,p.ball.w));}
 }
 `;
 
-export async function createPond(seed, bank, onDensity, onLost, showParticles, layout) {
+export async function createPond(seed, bank, onDensity, onLost, showParticles, layout, speed=POND_SPEED) {
   const BYTES=layout.field.size.reduce((a,b)=>a*b,1)
   const PADDED_BYTES=Math.ceil(BYTES/4)*4
   const nodes=layout.dims.reduce((a,b)=>a*b,1)
@@ -53,7 +107,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
   const packed=create(PADDED_BYTES,u.STORAGE|u.COPY_SRC)
   // The first 32 bytes of Sprite data are header/padding (vec3u alignment).
   const HEADER=32
-  const sprayBytes=HEADER+SPRAY_MAX*16
+  const sprayBytes=HEADER+SPRAY_MAX*32
   const spray=showParticles?null:create(sprayBytes,u.STORAGE|u.COPY_DST|u.COPY_SRC)
   const staging=create(PADDED_BYTES+(showParticles?seed.byteLength:sprayBytes),u.COPY_DST|u.MAP_READ)
   const bodyBuffer=create(MAX_WATER_BODIES*64,u.STORAGE|u.COPY_DST)
@@ -61,7 +115,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
   const params=new Float32Array(16)
   const zeros=new Float32Array(seed.length)
   const zeroAffine=new Float32Array(count*12)
-  let disposed=false, ready=false, busy=false, read=0, generation=0, debt=0, since=1
+  let disposed=false, ready=false, busy=false, read=0, generation=0, debt=0, since=1, ticks=0
   const destroy=()=>{if(!disposed){disposed=true;device.destroy()}}
   function fault(error) {
     if(disposed)return
@@ -81,7 +135,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
     }))})
     const mpmLayout=device.createPipelineLayout({bindGroupLayouts:[simLayout]})
     const kernel=(module,entryPoint,layout='auto')=>device.createComputePipelineAsync({label:entryPoint,layout,compute:{module,entryPoint}})
-    const sprayModule=spray?device.createShaderModule({label:"Pond droplets from real particles",code:sprayCode}):null
+    const sprayModule=spray?device.createShaderModule({label:"Pond droplets from real particles",code:sprayCode(layout)}):null
     const [scatter,gridStep,gather,deposit,pack,splash]=await Promise.all([
       ...['scatter','gridStep','gather'].map(name=>kernel(mpm,name,mpmLayout)),
       kernel(field,'deposit'),kernel(bytes,'packBytes'),sprayModule?kernel(sprayModule,'activeDroplets'):null
@@ -92,12 +146,12 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
       positions[1-i],velocities[1-i],mpmGrid,affine,uniform,bankBuffer,bodyBuffer]))
     const depositGroups=positions.map(p=>group(deposit.getBindGroupLayout(0),[p,densityGrid]))
     const packGroup=group(pack.getBindGroupLayout(0),[densityGrid,packed])
-    const sprayGroups=splash?positions.map((pos,i)=>group(splash.getBindGroupLayout(0),[pos,velocities[i],spray])):null
+    const sprayGroups=splash?positions.map((pos,i)=>group(splash.getBindGroupLayout(0),[pos,velocities[i],spray,uniform,densityGrid])):null
     const groups=Math.ceil(count/64)
     function reset() {
       if(disposed)return
       generation++
-      read=0;debt=0;since=1
+      read=0;debt=0;since=1;ticks=0
       for(let i=0;i<2;i++){
         device.queue.writeBuffer(positions[i],0,seed)
         device.queue.writeBuffer(velocities[i],0,zeros)
@@ -107,18 +161,25 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
     reset()
     function advance(delta, capsules, bodyCount, sampleDelta, uploadHz) {
       if(disposed)return false
-      debt=Math.min(debt+delta,STEP*4)
+      debt=Math.min(debt+delta*speed,STEP*MAX_STEPS)
       since+=delta
       if(busy)return false
-      const steps=Math.min(4,Math.floor((debt+1e-9)/STEP))
+      const steps=Math.min(MAX_STEPS,Math.floor((debt+1e-9)/STEP))
       const publish=since>=1/uploadHz-1e-6
       if(!steps&&!publish)return false
       debt=Math.max(0,debt-steps*STEP)
       params[0]=STEP
       params[1]=bodyCount
-      params[2]=1/Math.max(STEP,sampleDelta)
+      params[2]=1/Math.max(STEP,sampleDelta*speed)
       params[3]=WAVE_RATE
+      params[7]=0
       if(bodyCount){
+        for(let j=0;j<bodyCount*16;j+=16){
+          const low=Math.min(capsules[j+1],capsules[j+5])
+          const high=Math.min(capsules[j+9],capsules[j+13])
+          if(low<layout.depth+0.42&&high>layout.depth-0.40)
+            params[7]=Math.max(params[7],Math.min(1,(high-low)*params[2]*0.23))
+        }
         for(let i=0;i<3;i++){
           let min=Infinity,max=-Infinity
           for(let c=i;c<bodyCount*16;c+=16){
@@ -140,7 +201,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
         pass.setPipeline(gridStep);pass.dispatchWorkgroups(Math.ceil(nodes/64))
         pass.setPipeline(gather);pass.dispatchWorkgroups(groups)
         pass.end()
-        read=1-read
+        read=1-read;ticks++
       }
       if(publish){
         since%=1/uploadHz
@@ -170,7 +231,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
               const mapped=staging.getMappedRange()
               const density=new Uint8Array(mapped,0,BYTES)
               const n=showParticles?count:Math.min(SPRAY_MAX,new Uint32Array(mapped,PADDED_BYTES,1)[0])
-              const points=new Float32Array(mapped,PADDED_BYTES+(showParticles?0:HEADER),n*4)
+              const points=new Float32Array(mapped,PADDED_BYTES+(showParticles?0:HEADER),n*(showParticles?4:8))
               onDensity(density,points)
             }
           } finally {
@@ -182,7 +243,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles, l
       return steps>0
     }
     ready=true
-    return {advance,reset,dispose:destroy}
+    return {advance,reset,dispose:destroy,get ticks(){return ticks}}
   } catch(error) {
     destroy()
     throw error

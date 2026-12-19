@@ -51,6 +51,7 @@ async page => {
     const debug=new URLSearchParams(location.search).get('pondParticles')==='1';
     assert(!pond.fallback.visible&&pond.surface.visible!==debug,'wrong visible render mode');
     const snapshot=pond.texture.image.data.slice(), version=pond.texture.version;
+    const originalTicks=pond.solver.ticks;
     const localScale=new T.Vector3().setFromMatrixScale(pond.transform);
     assert(localScale.equals(new T.Vector3(1,1,1)),'water transform distorts the metre scale');
     assert(snapshot.length===pond.voxelCount&&snapshot.some(x=>x>35),'expected packed metric density data');
@@ -59,7 +60,16 @@ async page => {
       place(stand.clone().add(new T.Vector3(pond.half.x*f*.47,0,0)));
       await frame();
     }
-    for(let i=0;i<12;i++)await frame();
+    let splashPeak=0;
+    const landing=stand.clone().add(new T.Vector3(pond.half.x*.24,0,0));
+    for(let i=0;i<38;i++){
+      const height=i<7?2.6:i<16?2.6*(1-(i-7)/9):0;
+      place(landing.clone().add(new T.Vector3(0,height,0)));
+      await frame();
+      if(!debug)splashPeak=Math.max(splashPeak,pond.pointCount);
+    }
+    assert(pond.depth===1.12&&pond.seedCount>18000,'deep preset has the wrong depth or particle count');
+    if(!debug)assert(splashPeak>0&&pond.spawnVersion>0,'fall did not generate contact-driven splash');
     let differences=0;
     pond.texture.image.data.forEach((x,i)=>{if(Math.abs(snapshot[i]-x)>24)differences++});
     assert(pond.texture.version>version&&differences>30,'moving real character did not disturb the field');
@@ -76,7 +86,7 @@ async page => {
     rendered.visible=true;
     lab.renderer.render(lab.scene,lab.camera);
     window.inspectParkWater={lab,pond};
-    return {dynamic:true,differences,captures,bodyCount:pond.bodyCount,droplets:pond.pointCount,state:pond.state,debug,nearOnly:true};
+    return {dynamic:true,differences,captures,bodyCount:pond.bodyCount,splashPeak,depth:pond.depth,particleCount:pond.seedCount,waterSpeed:pond.waterSpeed,ticks:pond.solver.ticks-originalTicks,state:pond.state,debug,nearOnly:true};
   });
   const fallbackPage=await page.context().newPage();
   await fallbackPage.addInitScript(()=>Object.defineProperty(navigator,'gpu',{get:()=>undefined,configurable:true}));
