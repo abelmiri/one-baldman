@@ -1,11 +1,23 @@
-import {BANK_GRID, MPM_GRID, MAX_WATER_BODIES, PARAMS, makeMpmShader} from './mls-mpm.mjs'
-import {fieldSize, fieldOrigin, fieldSpacing, densityRange, buildField, packFieldBytes} from './fluid-field.mjs'
+import {MAX_WATER_BODIES, PARAMS, makeMpmShader} from './mls-mpm.mjs'
+import {densityRange, makeFieldShader, makeFieldPackShader} from './fluid-field.mjs'
 
-export {BANK_GRID, MAX_WATER_BODIES, fieldSize, fieldOrigin, fieldSpacing, densityRange}
-const STEP = 1 / 120
-const WAVE_RATE = 1.25
-const BYTES = fieldSize.reduce((a,b)=>a*b,1)
-const PADDED_BYTES = Math.ceil(BYTES/4)*4
+export {MAX_WATER_BODIES,densityRange}
+const STEP=1/90
+const WAVE_RATE=1.12
+
+// All solver and rendering coordinates are game metres. The rectangular grid
+// encloses the pond; the sampled bank clips it to the irregular outline.
+export function pondLayout(halfX,halfZ){
+  const lo=[-halfX,0,-halfZ], hi=[halfX,3.0,halfZ]
+  const cell=0.48, spacing=0.34
+  const span=hi.map((x,i)=>x-lo[i])
+  return {
+    lo,hi,cell,origin:lo.map(x=>x-cell*2),
+    dims:span.map(x=>Math.ceil(x/cell)+5),
+    bank:[Math.ceil(span[0]/.32)+1,Math.ceil(span[2]/.32)+1],
+    field:{size:span.map(x=>Math.ceil(x/spacing)+5),origin:lo.map(x=>x-spacing*2),spacing,support:.70}
+  }
+}
 
 const SPRAY_MAX=160
 const sprayCode=/* wgsl */ `
@@ -17,13 +29,16 @@ struct Splash { count:atomic<u32>, reserved:vec3u, entries:array<vec4f> };
   let i=gid.x;
   if(i>=arrayLength(&positions)){return;}
   let pt=positions[i]; let v=velocities[i];
-  if(pt.y<0.255||(v.y<0.55&&pt.y<0.49)){return;}
+  if(pt.y<0.35||(v.y<0.60&&pt.y<0.65)){return;}
   let slot=atomicAdd(&splash.count,1u);
   if(slot<${SPRAY_MAX}u){splash.entries[slot]=vec4f(pt.xyz,clamp(0.6+length(v.xyz)*0.2,0.6,1.8));}
 }
 `;
 
-export async function createPond(seed, bank, onDensity, onLost, showParticles=false) {
+export async function createPond(seed, bank, onDensity, onLost, showParticles, layout) {
+  const BYTES=layout.field.size.reduce((a,b)=>a*b,1)
+  const PADDED_BYTES=Math.ceil(BYTES/4)*4
+  const nodes=layout.dims.reduce((a,b)=>a*b,1)
   const adapter=await navigator.gpu?.requestAdapter()
   if(!adapter) return null
   const device=await adapter.requestDevice()
@@ -32,7 +47,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
   const positions=[0,1].map(()=>create(seed.byteLength,u.STORAGE|u.COPY_DST|(showParticles?u.COPY_SRC:0)))
   const velocities=[0,1].map(()=>create(seed.byteLength,u.STORAGE|u.COPY_DST))
   const affine=create(count*48,u.STORAGE|u.COPY_DST)
-  const mpmGrid=create(MPM_GRID*16,u.STORAGE|u.COPY_DST)
+  const mpmGrid=create(nodes*16,u.STORAGE|u.COPY_DST)
   const bankBuffer=create(bank.byteLength,u.STORAGE|u.COPY_DST)
   const densityGrid=create(BYTES*4,u.STORAGE|u.COPY_DST)
   const packed=create(PADDED_BYTES,u.STORAGE|u.COPY_SRC)
@@ -57,14 +72,14 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
   device.lost.then(info=>{if(ready)fault(new Error(info.message||'WebGPU device lost'))})
   try {
     device.queue.writeBuffer(bankBuffer,0,bank)
-    const mpm=device.createShaderModule({label:'Park pond MLS-MPM',code:makeMpmShader(PARAMS,count,true)})
-    const field=device.createShaderModule({label:'Park pond density',code:buildField})
-    const bytes=device.createShaderModule({label:'Park pond density bridge',code:packFieldBytes})
-    const layout=device.createBindGroupLayout({entries:Array.from({length:9},(_,binding)=>({
+    const mpm=device.createShaderModule({label:'Park pond MLS-MPM',code:makeMpmShader(PARAMS,count,layout)})
+    const field=device.createShaderModule({label:'Park pond density',code:makeFieldShader(layout.field)})
+    const bytes=device.createShaderModule({label:'Park pond density bridge',code:makeFieldPackShader(layout.field)})
+    const simLayout=device.createBindGroupLayout({entries:Array.from({length:9},(_,binding)=>({
       binding,visibility:GPUShaderStage.COMPUTE,
       buffer:{type:binding===6?'uniform':binding<2||binding>=7?'read-only-storage':'storage'}
     }))})
-    const mpmLayout=device.createPipelineLayout({bindGroupLayouts:[layout]})
+    const mpmLayout=device.createPipelineLayout({bindGroupLayouts:[simLayout]})
     const kernel=(module,entryPoint,layout='auto')=>device.createComputePipelineAsync({label:entryPoint,layout,compute:{module,entryPoint}})
     const sprayModule=spray?device.createShaderModule({label:"Pond droplets from real particles",code:sprayCode}):null
     const [scatter,gridStep,gather,deposit,pack,splash]=await Promise.all([
@@ -73,7 +88,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
     ])
     if(disposed) throw new Error('Pond GPU initialization interrupted')
     const group=(layout,buffers)=>device.createBindGroup({layout,entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))})
-    const simGroups=[0,1].map(i=>group(layout,[positions[i],velocities[i],
+    const simGroups=[0,1].map(i=>group(simLayout,[positions[i],velocities[i],
       positions[1-i],velocities[1-i],mpmGrid,affine,uniform,bankBuffer,bodyBuffer]))
     const depositGroups=positions.map(p=>group(deposit.getBindGroupLayout(0),[p,densityGrid]))
     const packGroup=group(pack.getBindGroupLayout(0),[densityGrid,packed])
@@ -90,7 +105,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
       device.queue.writeBuffer(affine,0,zeroAffine)
     }
     reset()
-    function advance(delta, capsules, bodyCount, sampleDelta, worldScale, uploadHz) {
+    function advance(delta, capsules, bodyCount, sampleDelta, uploadHz) {
       if(disposed)return false
       debt=Math.min(debt+delta,STEP*4)
       since+=delta
@@ -99,7 +114,21 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
       const publish=since>=1/uploadHz-1e-6
       if(!steps&&!publish)return false
       debt=Math.max(0,debt-steps*STEP)
-      params.set([STEP,bodyCount,1/Math.max(STEP,sampleDelta),WAVE_RATE,worldScale.x,worldScale.y,worldScale.z,0])
+      params[0]=STEP
+      params[1]=bodyCount
+      params[2]=1/Math.max(STEP,sampleDelta)
+      params[3]=WAVE_RATE
+      if(bodyCount){
+        for(let i=0;i<3;i++){
+          let min=Infinity,max=-Infinity
+          for(let c=i;c<bodyCount*16;c+=16){
+            min=Math.min(min,capsules[c],capsules[c+4],capsules[c+8],capsules[c+12])
+            max=Math.max(max,capsules[c],capsules[c+4],capsules[c+8],capsules[c+12])
+          }
+          params[8+i]=min-0.82
+          params[12+i]=max+0.82
+        }
+      }
       device.queue.writeBuffer(uniform,0,params)
       if(bodyCount)device.queue.writeBuffer(bodyBuffer,0,capsules,0,bodyCount*16)
       const enc=device.createCommandEncoder()
@@ -108,7 +137,7 @@ export async function createPond(seed, bank, onDensity, onLost, showParticles=fa
         const pass=enc.beginComputePass()
         pass.setBindGroup(0,simGroups[read])
         pass.setPipeline(scatter);pass.dispatchWorkgroups(groups)
-        pass.setPipeline(gridStep);pass.dispatchWorkgroups(Math.ceil(MPM_GRID/64))
+        pass.setPipeline(gridStep);pass.dispatchWorkgroups(Math.ceil(nodes/64))
         pass.setPipeline(gather);pass.dispatchWorkgroups(groups)
         pass.end()
         read=1-read

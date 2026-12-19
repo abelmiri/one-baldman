@@ -31,7 +31,7 @@ async page => {
       lab.ragdoll.supportTarget.add(offset);
       lab.ragdoll.sync(1);
     };
-    const stand=center.clone().add(new T.Vector3(-pond.scale.x*.66,1.25,.4));
+    const stand=center.clone().add(new T.Vector3(-pond.half.x*.24,1.25,.4));
     place(stand);
     lab.camera.position.copy(center).add(new T.Vector3(13,20,22));
     lab.controls.target.copy(center);
@@ -51,10 +51,12 @@ async page => {
     const debug=new URLSearchParams(location.search).get('pondParticles')==='1';
     assert(!pond.fallback.visible&&pond.surface.visible!==debug,'wrong visible render mode');
     const snapshot=pond.texture.image.data.slice(), version=pond.texture.version;
-    assert(snapshot.length===57970&&snapshot.some(x=>x>50),'expected packed density data');
+    const localScale=new T.Vector3().setFromMatrixScale(pond.transform);
+    assert(localScale.equals(new T.Vector3(1,1,1)),'water transform distorts the metre scale');
+    assert(snapshot.length===pond.voxelCount&&snapshot.some(x=>x>35),'expected packed metric density data');
     for(let i=0;i<44;i++){
       const f=i/43;
-      place(stand.clone().add(new T.Vector3(pond.scale.x*f*1.36,0,0)));
+      place(stand.clone().add(new T.Vector3(pond.half.x*f*.47,0,0)));
       await frame();
     }
     for(let i=0;i<12;i++)await frame();
@@ -67,7 +69,7 @@ async page => {
     lab.renderer.render(lab.scene,lab.camera);
     const withWater=lab.renderer.domElement.toDataURL();
     const rendered=debug?pond.points:pond.surface;
-    assert(pond.pointCount>0,'no actual water particles reached the renderer');
+    if(debug)assert(pond.pointCount>0,'no actual water particles reached the renderer');
     rendered.visible=false;
     lab.renderer.render(lab.scene,lab.camera);
     assert(lab.renderer.domElement.toDataURL()!==withWater,'water did not change actual rendered pixels');

@@ -13,17 +13,18 @@ export const fieldSize = [55,34,31];
 export const fieldOrigin = [-2.7,-0.3,-1.5];
 export const fieldSpacing = 0.1;
 export const densityRange = 12;
-const [nx, ny, nz] = fieldSize;
-const grid = /* wgsl */ `
-const cells=vec3i(${nx},${ny},${nz});
-const spacing=${fieldSpacing};
-const origin=vec3f(${fieldOrigin.join(",")});
+const labField={size:fieldSize,origin:fieldOrigin,spacing:fieldSpacing,support:0.42};
+const gridCode = ({size,origin,spacing}) => /* wgsl */ `
+const cells=vec3i(${size.join(",")});
+const spacing=${spacing.toFixed(6)};
+const origin=vec3f(${origin.map(x=>x.toFixed(6)).join(",")});
 const quantization=8192.0;
 `;
+const grid=gridCode(labField);
 
 // Splat a smooth compact kernel into a world-space density field. Convert
 // integer atomics to a filterable texture in a separate compute pass.
-export const buildField = grid + /* wgsl */ `
+export const makeFieldShader = (layout=labField) => gridCode(layout) + /* wgsl */ `
 @group(0) @binding(0) var<storage,read> position: array<vec4f>;
 @group(0) @binding(1) var<storage,read_write> mass: array<atomic<u32>>;
 @group(0) @binding(2) var volume: texture_storage_3d<rgba16float,write>;
@@ -33,7 +34,7 @@ fn index(q: vec3i)->u32 { return u32(q.x+cells.x*(q.y+cells.y*q.z)); }
   let i=gid.x;
   if(i>=arrayLength(&position)){return;}
   let p=(position[i].xyz-origin)/spacing;
-  let support=4.20;
+  let support=${(layout.support/layout.spacing).toFixed(6)};
   let lo=max(vec3i(0),vec3i(ceil(p-support)));
   let hi=min(cells-1,vec3i(floor(p+support)));
   for(var z=lo.z;z<=hi.z;z++){
@@ -53,6 +54,8 @@ fn index(q: vec3i)->u32 { return u32(q.x+cells.x*(q.y+cells.y*q.z)); }
   textureStore(volume,q,vec4f(f32(atomicLoad(&mass[index(q)]))/quantization,0.0,0.0,1.0));
 }
 `;
+
+export const buildField=makeFieldShader();
 
 // Ray trace the density isosurface rather than the individual particle silhouettes.
 // Output front depth, a world-space gradient in view coordinates, and path length.
@@ -122,7 +125,7 @@ struct WaterHit { @location(0) depth: f32, @location(1) optics: vec4f };
 `;
 
 // Cross-API bridge: only a byte per density voxel, not particle or velocity buffers.
-export const packFieldBytes = grid + /* wgsl */ `
+export const makeFieldPackShader = (layout=labField) => gridCode(layout) + /* wgsl */ `
 @group(0) @binding(0) var<storage,read> mass: array<u32>;
 @group(0) @binding(1) var<storage,read_write> packed: array<u32>;
 @compute @workgroup_size(64) fn packBytes(@builtin(global_invocation_id) id: vec3u) {
