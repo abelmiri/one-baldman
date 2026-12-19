@@ -6,6 +6,7 @@ const status = $('status')
 const [NX, NY, NZ] = [14, 12, 10]
 const N = NX * NY * NZ
 const H = .30, S = .145, STEP = 1 / 120
+const FAST_WAVE_RATE = 1.25
 const GRID = 17 * 11 * 10
 const WG = 64
 const usage = () => GPUBufferUsage
@@ -63,19 +64,20 @@ uniforms + '\n' + [
 '  let i=gid.x; if(i>=count){return;}',
 '  let x=pos[i].xyz; let v=vel[i].xyz; let home=cell(x);',
 '  let rho=density[i]; let pi=max(0.0,rho/p.sim.z-1.0);',
-'  var force=vec3f(0,-9.81,0);',
+'  let rate=p.sim.w; let rate2=rate*rate;',
+'  var force=vec3f(0,-9.81*rate2,0);',
 '  for(var z=-1;z<=1;z++){for(var y=-1;y<=1;y++){for(var a=-1;a<=1;a++){',
 '    let c=home+vec3i(a,y,z); if(!valid(c)){continue;}',
 '    var item=atomicLoad(&head[idx(c)]);',
 '    while(item!=0u){ let j=item-1u; item=link[j]; if(j==i){continue;}',
 '      let d=x-pos[j].xyz; let s2=dot(d,d)/(p.sim.y*p.sim.y); if(s2>=1.0){continue;}',
 '      let w=1.0-s2; let rj=density[j]; let pj=max(0.0,rj/p.sim.z-1.0);',
-'      force+= (18.0*(pi+pj)*w*w/(p.sim.y*p.sim.y*rj))*d;',
-'      force+= (2.6*w/rj)*(vel[j].xyz-v);',
+'      force+= (18.0*rate2*(pi+pj)*w*w/(p.sim.y*p.sim.y*rj))*d;',
+'      force+= (2.6*rate*w/rj)*(vel[j].xyz-v);',
 '    }',
 '  }}}',
 '  let dt=p.sim.x; let pad=0.060;',
-'  var nv=(v+dt*force*min(1.0,180.0/max(length(force),0.001)))*0.999;',
+'  var nv=(v+dt*force*min(1.0,180.0/max(length(force),0.001)))*pow(0.999,rate);',
 '  var q=x+dt*nv;',
 '  let separation=q-p.ball.xyz; let dist=length(separation); let radius=p.ball.w+pad;',
 '  if(dist<radius){',
@@ -125,7 +127,7 @@ const mpm = uniforms + '\n' + [
 '  let f=xp-vec3f(base); let w=weights(f); let a=affine[i];',
 '  let j=clamp(pos[i].w,0.60,1.18);',
 '  // Isotropic liquid stress, with no tensile pressure at a free surface.',
-'  let stress=-p.sim.x*4.0/(dx*dx)*18.0*min(j-1.0,0.0);',
+'  let stress=-p.sim.x*4.0/(dx*dx)*18.0*p.sim.w*p.sim.w*min(j-1.0,0.0);',
 '  let c=mat3x3f(a.a.xyz+vec3f(stress,0,0),a.b.xyz+vec3f(0,stress,0),a.c.xyz+vec3f(0,0,stress));',
 '  for(var z=0;z<3;z++){for(var y=0;y<3;y++){for(var x=0;x<3;x++){',
 '    let off=vec3i(x,y,z); let node=base+off; if(!valid(node)){continue;}',
@@ -143,7 +145,7 @@ const mpm = uniforms + '\n' + [
 '  let node=vec3i(i32(k)%dims.x,(i32(k)/dims.x)%dims.y,i32(k)/(dims.x*dims.y));',
 '  let x=origin+dx*vec3f(node);',
 '  var v=vec3f(f32(atomicLoad(&grid[k].x)),f32(atomicLoad(&grid[k].y)),f32(atomicLoad(&grid[k].z)))/f32(mass);',
-'  v.y-=9.81*p.sim.x; v=hit(x,v,p.ball.w+dx*0.36);',
+'  v.y-=9.81*p.sim.w*p.sim.w*p.sim.x; v=hit(x,v,p.ball.w+dx*0.36);',
 '  for(var a=0u;a<3u;a++){',
 '    if(x[a]<lo[a]+0.11){v[a]=max(v[a],0.0);}',
 '    if(x[a]>hi[a]-0.11){v[a]=min(v[a],0.0);}',
@@ -382,7 +384,16 @@ async function start() {
   mode.value='surface'
   canvas.dataset.view='surface'
   mode.onchange=()=>{canvas.dataset.view=mode.value}
-  for (const id of ['pause','reset','auto','solver','view']) $(id).disabled=false
+  const waveControl=$('wave')
+  let waveRate=FAST_WAVE_RATE
+  waveControl.value='fast'
+  canvas.dataset.wave='fast'
+  waveControl.onchange=()=>{
+    const fast=waveControl.value==='fast'
+    waveRate=fast?FAST_WAVE_RATE:1
+    canvas.dataset.wave=fast?'fast':'normal'
+  }
+  for (const id of ['pause','reset','auto','solver','view','wave']) $(id).disabled=false
   function reset() {
     for(let i=0;i<2;i++){
       device.queue.writeBuffer(positions[i],0,seed)
@@ -397,7 +408,7 @@ async function start() {
     if (failed) return
     failed=true; cancelAnimationFrame(raf)
     canvas.dataset.state='error'; status.textContent=message
-    for (const id of ['pause','reset','auto','solver','view']) $(id).disabled=true
+    for (const id of ['pause','reset','auto','solver','view','wave']) $(id).disabled=true
   }
   device.addEventListener('uncapturederror',e=>fail('خطای WebGPU: '+e.error.message))
   device.lost.then(info=>fail('اتصال GPU قطع شد: '+info.message))
@@ -500,7 +511,7 @@ async function start() {
       bx+=clamp(bxGoal-bx,-3*dt,3*dt); bz+=clamp(bzGoal-bz,-3*dt,3*dt)
       debt=Math.min(debt+dt,STEP*4)
     }
-    params.set([STEP,H,restDensity,0,bx,by,bz,radius,
+    params.set([STEP,H,restDensity,waveRate,bx,by,bz,radius,
       dt?(bx-oldX)/dt:0,0,dt?(bz-oldZ)/dt:0,0,canvas.width/canvas.height,0,0,0])
     device.queue.writeBuffer(uniform,0,params)
     const enc=device.createCommandEncoder()
