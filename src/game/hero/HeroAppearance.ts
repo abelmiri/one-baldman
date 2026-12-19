@@ -123,7 +123,8 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   const welt = material('#af6944', .64)
   const nail = material('#d59675', .58)
   const cuffs: THREE.Object3D[] = []
-  const damagedTrim: THREE.Object3D[] = []
+  const capeTrim: THREE.Object3D[] = []
+  const suitTrim: THREE.Object3D[] = []
   for (const sign of [-1, 1]) {
     const side = sign < 0 ? 'right' : 'left'
     const piping = line('abdomen', gold, [[sign * .207, .15, .06], [sign * .175, .08, .10],
@@ -301,7 +302,8 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   ellipsoid('head',lowerLip,0,-.095,.157,.034,.006,.006,'lower-lip')
   for (const part of parts.values()) {
     for (const item of part.mesh.children) {
-      if (item.name === 'gold-suit-piping' || item.name === 'cape-gathered-fold' || item.name === 'cape-back-collar' || item.name === 'cape-collar-rolled-edge' || item.name === 'cape-shoulder-fold') damagedTrim.push(item)
+      if (item.name === 'gold-suit-piping') suitTrim.push(item)
+      if (item.name === 'cape-gathered-fold' || item.name === 'cape-back-collar' || item.name === 'cape-collar-rolled-edge' || item.name === 'cape-shoulder-fold') capeTrim.push(item)
     }
   }
   const fallback = parts.get('head')!.mesh.children.filter(item => !item.name.includes('ear'))
@@ -348,8 +350,11 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   return {
     protection, addRim,
     animateFace,
+    finishCape() {
+      for (const piece of remnants) piece.visible = true
+      for (const trim of capeTrim) trim.visible = false
+    },
     setWear(stage: number) {
-      for (const piece of remnants) piece.visible = stage === 5
       body.visible = stage < 5
       if (!body.visible && !damaged) {
         damaged = dressD100(body, textures)
@@ -366,7 +371,7 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       wings[1].visible = stage < 5
       cuffs[0].visible = stage < 4
       cuffs[1].visible = stage < 5
-      for (const trim of damagedTrim) trim.visible = stage < (trim.name === 'gold-suit-piping' ? 4 : 5)
+      for (const trim of suitTrim) trim.visible = stage < 4
       red.color.set(stage < 4 ? '#9e382e' : '#754438')
     },
     dispose() { neck.skeleton.dispose(); body.skeleton.dispose(); wear.dispose(); dispose() },

@@ -20,7 +20,7 @@ async page => {
       const size = Math.min(geometry.drawRange.count, geometry.index.count)
       const ratio = pattern.panels.length / (pattern.count - 1) ** 2
       if (!ratio) {
-        assert(pattern.stage === 5 && !size && !lab.cloth && !lab.clothMesh.visible, 'detached cape still active')
+        assert(pattern.stage === 100 && !size && !lab.cloth && !lab.clothMesh.visible, 'detached cape still active')
         return ratio
       }
       assert(lab.cloth.numParticles() === pattern.ids.length, 'invisible physics particles survived')
@@ -46,7 +46,7 @@ async page => {
         coverage.push(coverageRatio())
         assert(coverage[stage] < coverage[stage - 1], 'cape tear did not grow')
       }
-      assert(coverage[5] === 0, 'cape remained intact')
+      assert(coverage[5] > .9 && lab.capePattern.stage === 5, 'cape exhausted with suit')
       lab.reset()
       assert(coverage[0] === coverageRatio() && cuff('right').visible && !lab.suitWear, 'wear retained on reset')
       const rocks = d.objects.filter(o => o.kind === 'rock')

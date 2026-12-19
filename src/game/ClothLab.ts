@@ -122,6 +122,7 @@ export class ClothLab {
   private destructionContacts: { collider: RAPIER.Collider; point: THREE.Vector3; normal: THREE.Vector3; speed: number }[] = []
   private flightContacts: { collider: RAPIER.Collider; from: THREE.Vector3; to: THREE.Vector3; normal: THREE.Vector3 }[] = []
   private impactFlash: ImpactFlash
+  private capeWear = 0
   private suitWear = 0
   private lastWearTime = -Infinity
   private impactTime = new ImpactTime()
@@ -243,6 +244,7 @@ export class ClothLab {
   reset() {
     this.impactTime.reset()
     this.impactFlash.update(1, 1, this.camera.aspect)
+    this.capeWear = 0
     this.suitWear = 0
     this.lastWearTime = -Infinity
     this.blowCooldown = 0
@@ -353,7 +355,7 @@ export class ClothLab {
     const threshold = this.fastCape ? FAST_CAPE_EXIT_SPEED : FAST_CAPE_ENTER_SPEED
     const controlledFlight = this.ragdoll.isAirborne && !this.ragdoll.isReleased && !this.ragdoll.isRecovering
     const fast = controlledFlight && this.ragdoll.speed >= threshold
-    const stage = Math.ceil(this.suitWear / 20)
+    const stage = this.capeWear
     const torn = stage > this.capePattern.stage
     if (!torn && fast === this.fastCape) return
     // Rebuild outside Rapier queries. Cutting and changing contact detail in the
@@ -364,6 +366,7 @@ export class ClothLab {
       this.capePattern = next
     }
     if (!this.capePattern.panels.length) {
+      this.ragdoll.appearance.finishCape()
       // The short ends belong to the clasps. No free cloth remains to solve.
       this.world.removeSoftBody(this.cloth)
       this.cloth = this.capeMotion = null
@@ -565,13 +568,16 @@ export class ClothLab {
     if (!this.ragdoll || this.ragdoll.isRecovering) return
     if (this.impactTime.hit(speed)) this.impactShake.hit(speed)
     // Count one crash across all limb contacts, including a flight through a wall.
-    if (speed < 8 || this.elapsed - this.lastWearTime < .38 || this.suitWear >= 100) return
+    if (speed < 8 || this.elapsed - this.lastWearTime < .38) return
     this.lastWearTime = this.elapsed
-    const previous = Math.ceil(this.suitWear / 20)
-    this.suitWear = Math.min(100, this.suitWear + Math.min(20, 5 + speed * .42))
-    const stage = Math.ceil(this.suitWear / 20)
-    if (stage === previous) return
-    this.ragdoll.appearance.setWear(stage)
+    if (this.suitWear < 100) {
+      const previous = Math.ceil(this.suitWear / 20)
+      this.suitWear = Math.min(100, this.suitWear + Math.min(20, 5 + speed * .42))
+      const stage = Math.ceil(this.suitWear / 20)
+      if (stage !== previous) this.ragdoll.appearance.setWear(stage)
+    }
+    if (!this.capeMotion || this.capeWear >= CapePattern.stages) return
+    this.capeWear++
     const chest = this.ragdoll.parts.get('chest')!.body
     this.capeStrike = .5 + new THREE.Vector3().copy(point).sub(chest.translation())
       .applyQuaternion(new THREE.Quaternion().copy(chest.rotation()).invert()).x

@@ -8,8 +8,8 @@ type Scrap = {
   life: number
 }
 
-/** Detached pieces retain the motion and curvature of the parent cloth.
- * Bound the dynamic debris to three short-lived patches, each at most 3x3 cells. */
+const HOLD_SECONDS = 30
+const FADE_SECONDS = 1 / 3
 export class CapeScraps {
   private pieces: Scrap[] = []
   private velocity = new THREE.Vector3()
@@ -20,8 +20,7 @@ export class CapeScraps {
     const n = before.count
     const lost = new Set(before.panels.filter(id => !after.has(Math.floor(id / n), id % n)))
     const positions = cloth.particlePositions(), velocities = cloth.particleVelocities()
-    let spawned = 0
-    while (lost.size && spawned < 3) {
+    while (lost.size) {
       const first = lost.values().next().value!
       const queue = [first], vertices = new Map<number, number>()
       const indices: number[] = [], coords: number[] = []
@@ -45,7 +44,6 @@ export class CapeScraps {
       }
       const desc = RAPIER.SoftBodyDesc.trimesh(new Float32Array(coords), new Uint32Array(indices))
       if (!desc) continue
-      if (this.pieces.length === 3) this.remove(world, 0)
       const scrap = world.createSoftBody(desc.setShapeMatching(false).setSelfContacts(false)
         .setParticleMass(.007).setParticleRadius(.012).setLinearDamping(1.45)
         .setSurfaceCollider(RAPIER.ColliderDesc.ball(.012).setCollisionGroups(0x00020001)))
@@ -65,8 +63,7 @@ export class CapeScraps {
       mesh.frustumCulled = false
       mesh.name = 'cape-scrap'
       this.scene.add(mesh)
-      this.pieces.push({ cloth: scrap, mesh, life: 1.8 })
-      spawned++
+      this.pieces.push({ cloth: scrap, mesh, life: HOLD_SECONDS + FADE_SECONDS })
     }
   }
 
@@ -88,7 +85,7 @@ export class CapeScraps {
       position.array.set(cloth.particlePositions())
       position.needsUpdate = true
       mesh.geometry.computeVertexNormals()
-      mesh.material.opacity = Math.min(1, life * 3)
+      mesh.material.opacity = Math.min(1, life / FADE_SECONDS)
     }
   }
 

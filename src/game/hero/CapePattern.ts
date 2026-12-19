@@ -3,6 +3,7 @@ import * as THREE from 'three'
 // Stable IDs refer to the uncut pattern. Only particles used by surviving
 // panels enter the solver. UVs, collar anchors and momentum use the same IDs.
 export class CapePattern {
+  static readonly stages = 100
   readonly ids: number[] = []
   readonly particle: Int16Array
   readonly panels: number[] = []
@@ -15,24 +16,29 @@ export class CapePattern {
     const n = count - 1
     this.intact = new Uint8Array(count * count)
     this.particle = new Int16Array(count * count).fill(-1)
-    const notch = Math.max(1, Math.min(n - 2, Math.floor(strike * n)))
-    // Successive impacts open a slit at the struck side, then propagate it
-    // towards the collar. Keep a strip across the top on both shoulders.
+    // Each column stays connected to its clasp. Distribute 144 panels
+    // over 100 hits, peeling the last row from its ends toward the centre.
+    const heights = new Array<number>(n).fill(previous ? 0 : n)
+    if (previous) for (const id of previous.panels) heights[Math.floor(id / count)]++
+    const target = Math.round(n * n * (1 - stage / CapePattern.stages))
+    const remaining = previous?.panels.length ?? n * n
+    const notch = THREE.MathUtils.clamp(strike, 0, 1) * n
+    for (let left = remaining; left > target; left--) {
+      let cut = -1, best = -Infinity
+      for (let x = 0; x < n; x++) {
+        const height = heights[x]
+        if (!height || (left > n && height === 1)) continue
+        if (left <= n && heights[x - 1] && heights[x + 1]) continue
+        // Favor the struck side, but let longer strands catch up.
+        const score = height + .6 * Math.sin(x * 2.49 + stage) - .8 * Math.abs(x + .5 - notch)
+        if (score > best) { best = score; cut = x }
+      }
+      heights[cut]--
+    }
     const active = new Uint8Array(count * count)
     for (let x = 0; x < n; x++) {
-      // A loaded thread splits first. Adjacent runs unravel at different
-      // rates, with the original cut retained even if the next hit moves.
-      const distance = Math.abs(x - notch)
-      const grain = .5 + .32 * Math.sin(x * 2.49 + 1) + .18 * Math.sin(x * 5.13)
-      const depth = [0, 1, 4, 7, n - 2, n][stage]
-      const spread = Math.max(0, 1 - distance / (stage + .5))
-      const loss = distance === 0 ? depth : Math.round(
-        Math.max(0, stage - 1) ** 2 * (.38 + .42 * grain) + spread * depth * grain * .65)
-      const limit = stage === 5 ? 0 : Math.max(2, n - loss)
-      for (let y = 0; y < n; y++) {
+      for (let y = 0; y < heights[x]; y++) {
         const id = x * count + y
-        if (previous && !previous.has(x, y)) continue
-        if (y >= limit) continue
         this.panels.push(id)
         this.intact[id] = 1
         active[id] = active[id + 1] = active[id + count] = active[id + count + 1] = 1

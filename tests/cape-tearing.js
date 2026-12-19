@@ -34,16 +34,22 @@ async page => {
       }
       step(90)
       const normal = new T.Vector3(0,0,-1)
-      for (let stage = 1; stage <= 5; stage++) {
+      for (let stage = 1; stage <= 100; stage++) {
         const old = lab.cloth, pattern = lab.capePattern
         const hit = lab.ragdoll.parts.get('chest').mesh.position.clone()
         hit.x += stage % 2 ? .27 : -.27
+        lab.elapsed += .5
         lab.onImpact(hit, normal, 50)
         step(1)
         const next = lab.capePattern
         assert(!old.isValid() && next.stage === stage, 'old solver still active after tear')
         assert(next.ids.length <= pattern.ids.length && next.panels.every(id => pattern.panels.includes(id)), 'material regrew')
-        assert(lab.scraps.pieces.length > 0 && lab.scraps.pieces.length <= 3, 'unbounded or missing detached pieces')
+        assert(next.panels.length < pattern.panels.length && !!next.panels.length === (stage < 100), 'incorrect tear progression')
+        assert(lab.scraps.pieces.length, 'missing detached pieces')
+        if (stage < 100) {
+          assert(lab.cloth.numAttachments() === next.ids.filter(id => id % next.count === 0).length, 'incorrect collar anchors')
+          assert(!skin.parent.children.some(c => c.name === 'CapeScraps_D100' && c.visible), 'premature clasp remnants')
+        }
         const scrap = lab.scraps.pieces.at(-1).cloth
         const initial = scrap.particlePositions().slice()
         const freeEdges = lab.cloth?.edges() ?? []
@@ -54,10 +60,10 @@ async page => {
           if (delta !== 1 && delta !== next.count) continue
           assert(next.neighbors.subarray(a*4, a*4+4).includes(b), 'constraint still crosses a cut')
         }
-        step(60)
-        const moved = scrap.particlePositions().some((v,i) => Math.abs(v - initial[i]) > .05)
+        step(3)
+        const moved = scrap.particlePositions().some((v,i) => Math.abs(v - initial[i]) > .0001)
         assert(moved && !scrap.numAttachments(), 'torn patch stuck to collar')
-        result.push({ stage, particles: lab.cloth?.numParticles() ?? 0, edges: freeEdges.length / 2 })
+        if (stage % 10 === 0) result.push({ stage, particles: lab.cloth?.numParticles() ?? 0, edges: freeEdges.length / 2 })
         if (stage === 3) {
           const aim = new T.Vector3(0, 0, -8)
           lab.touchFlight = true
@@ -76,7 +82,13 @@ async page => {
           assert(!lab.fastCape && lab.capePattern === next, 'braking restored the ripped panels')
         }
       }
-      step(Math.ceil(2 / dt))
+      const last = lab.scraps.pieces.at(-1)
+      assert(lab.scraps.pieces.length > 3, 'new tears evicted older scraps')
+      step(Math.floor(30 / dt) - 4)
+      assert(last.cloth.isValid() && last.mesh.material.opacity === 1, 'faded before 30 seconds')
+      step(15)
+      assert(last.mesh.material.opacity > 0 && last.mesh.material.opacity < 1, 'missing fade')
+      step(40)
       assert(!lab.scraps.pieces.length, 'detached patches leaked')
       lab.toggleRelease()
       step(60)

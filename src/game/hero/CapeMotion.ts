@@ -95,6 +95,7 @@ export class CapeMotion {
       cloth.setParticleVelocity(i, this.velocity.fromArray(velocities, source * 3))
     }
     for (const seam of this.attachments) seam.particle = next.particle[this.pattern.ids[seam.particle]]
+    this.attachments = this.attachments.filter(seam => seam.particle >= 0)
     this.pattern = next
     // Rebuild each seam from the original bone-local anchor to avoid drift across switches.
     for (const { particle, body, anchor } of this.attachments) {
@@ -205,8 +206,8 @@ export class CapeMotion {
     // Use the sewn collar to define a rear half-space in the chest's frame.
     // It follows pitch, banking and ragdoll rotation instead of world axes.
     let forwardLimit = -Infinity
-    for (let column = 0; column < this.count; column++) {
-      this.position.fromArray(positions, this.pattern.particle[column * this.count] * 3).sub(this.carrierPosition)
+    for (const { particle } of this.attachments) {
+      this.position.fromArray(positions, particle * 3).sub(this.carrierPosition)
       forwardLimit = Math.max(forwardLimit, this.position.dot(this.forward))
     }
     // Leave half a millimetre for Float32 rounding during the subsequent
