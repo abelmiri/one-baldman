@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
 import {
-  CITY_SCALE as S, CITY_STREETS, COASTAL_CONNECTORS, OUTER_CONNECTORS,
+  CITY_SCALE as S, STREET_OBJECT_SCALE as V, CITY_STREETS, COASTAL_CONNECTORS, OUTER_CONNECTORS,
   BRIDGE_CENTER, BRIDGE_JUNCTION, INNER_ROAD_HALF, INNER_ROAD_RADIUS,
   COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, OUTER_ROAD_HALF, OUTER_ROAD_RADIUS,
 } from './cityLayout'
@@ -96,11 +96,11 @@ function overlaps(a: Pose, b: Pose) {
     && Math.abs(x * b.dx + z * b.dz) < length && Math.abs(x * b.dz - z * b.dx) < width
 }
 
-const bumper = new RAPIER.Cuboid(1.02 * S, .73 * S, 2.1 * S)
+const bumper = new RAPIER.Cuboid(1.02 * V, .73 * V, 2.1 * V)
 function clearance(world: RAPIER.World, p: Pose, range: number) {
   const half = Math.atan2(p.dx, p.dz) / 2
   // Traffic is checked separately against its planned poses, including turns.
-  const hit = world.castShape({ x: p.x * S, y: .86 * S, z: p.z * S },
+  const hit = world.castShape({ x: p.x * S, y: .86 * V, z: p.z * S },
     { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) },
     { x: p.dx * S, y: 0, z: p.dz * S }, bumper, 0, range, true,
     RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined,
@@ -109,7 +109,7 @@ function clearance(world: RAPIER.World, p: Pose, range: number) {
 }
 
 function nearPlayer(p: Pose, player: THREE.Vector3) {
-  if (player.y > 1.65 * S + 1.6 || player.y < -2) return false
+  if (player.y > 1.65 * V + 1.6 || player.y < -2) return false
   const x = player.x / S - p.x, z = player.z / S - p.z
   const ahead = x * p.dx + z * p.dz
   return ahead > 0 && ahead < 4.1 && Math.abs(x * p.dz - z * p.dx) < 1.6

@@ -1,3 +1,4 @@
+import { movingSurfaces } from './FallingStoreys'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
 
@@ -18,7 +19,7 @@ export function pressureWave(world: RAPIER.World, origin: THREE.Vector3, axis: T
   const direction = new THREE.Vector3()
   const ray = new RAPIER.Ray(origin, direction)
   const hits = new Map<object, PressureHit>()
-  const scenery = (collider: RAPIER.Collider) => !!((collider.collisionGroups() >>> 16) & 1)
+  const scenery = (collider: RAPIER.Collider) => movingSurfaces.has(collider) || !!((collider.collisionGroups() >>> 16) & 1)
   for (let i = 0; i <= 32; i++) {
     const radius = Math.sqrt(i / 32), angle = i * 2.399963
     direction.copy(axis).addScaledVector(right, radius * Math.cos(angle) / 9)

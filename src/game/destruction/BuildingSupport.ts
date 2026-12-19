@@ -3,7 +3,7 @@ import { clipSolid, connectedGroups, type LaserSolid, type SolidConnections } fr
 
 // Metres of material a square metre of intact attachment can carry. This is a
 // gameplay strength, shared by tension and compression, rather than a FEM model.
-const SUPPORT_LENGTH = 20
+const SUPPORT_LENGTH = 18
 const FRACTURE_GAP = .04
 const EPS = 1e-6
 type Contact = { area: number; plane: THREE.Plane }

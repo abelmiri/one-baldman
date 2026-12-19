@@ -12,6 +12,7 @@ export class GameAudio {
   private noise?: AudioBuffer
   private laser?: Loop
   private flight?: Loop
+  private collapse?: Loop
   private loopSources: AudioScheduledSourceNode[] = []
   private voices = new Set<Voice>()
   private active = false
@@ -43,6 +44,7 @@ export class GameAudio {
         for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
         this.laser = this.createLoop('sawtooth', 110, 'bandpass', 1500, .055)
         this.flight = this.createLoop('sine', 42, 'lowpass', 400, .1)
+        this.collapse = this.createLoop('triangle', 38, 'lowpass', 220, .045)
       } catch {
         // Audio support/device failures must never prevent gameplay.
         this.releaseGraph()
@@ -78,13 +80,17 @@ export class GameAudio {
     return { gain, filter, tone }
   }
 
-  update(playing: boolean, laser: boolean, hitting: boolean, airborne: boolean, speed: number) {
+  update(playing: boolean, laser: boolean, hitting: boolean, airborne: boolean, speed: number, collapse = 0) {
     this.active = playing
     const context = this.context
-    if (!context || !this.laser || !this.flight) return
+    if (!context || !this.laser || !this.flight || !this.collapse) return
     if (!playing || this.muted) { this.stop(); return }
     const now = context.currentTime
     const travel = clamp(speed / 110)
+    const rumble = clamp(collapse)
+    this.collapse.gain.gain.setTargetAtTime(rumble * 1.45, now, .11)
+    this.collapse.filter.frequency.setTargetAtTime(130 + 470 * rumble, now, .14)
+    this.collapse.tone.frequency.setTargetAtTime(36 + 8 * rumble + 3 * Math.sin(now * 7), now, .08)
     this.laser.gain.gain.setTargetAtTime(laser ? (hitting ? .28 : .19) : 0, now, .035)
     this.laser.filter.frequency.setTargetAtTime(hitting ? 2300 : 1500, now, .06)
     this.laser.tone.frequency.setTargetAtTime(hitting ? 138 : 110, now, .04)
@@ -152,7 +158,7 @@ export class GameAudio {
   stop() {
     const context = this.context
     if (!context) return
-    for (const loop of [this.laser, this.flight]) {
+    for (const loop of [this.laser, this.flight, this.collapse]) {
       if (!loop) continue
       loop.gain.gain.cancelScheduledValues(context.currentTime)
       loop.gain.gain.setValueAtTime(0, context.currentTime)
@@ -177,7 +183,7 @@ export class GameAudio {
     this.master = undefined
     this.compressor = undefined
     this.noise = undefined
-    this.laser = this.flight = undefined
+    this.laser = this.flight = this.collapse = undefined
   }
 
   dispose() {

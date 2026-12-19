@@ -15,7 +15,7 @@ async page => {
     cancelAnimationFrame(lab.raf);
     const { city } = lab;
     const cars = city.traffic;
-    assert(cars.length === 106 && new Set(cars.map(c => c.driver.path)).size === 30, 'missing traffic routes');
+    assert(cars.length === 114 && new Set(cars.map(c => c.driver.path)).size === 38, 'missing traffic routes');
     const world = new R.World({ x: 0, y: 0, z: 0 });
     const first = cars[0], driver = first.driver;
     driver.reset();

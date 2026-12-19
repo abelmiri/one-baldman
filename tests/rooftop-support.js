@@ -73,7 +73,7 @@ async page => {
       // Compare visible triangles, support sampling, and physics at representative
       // flat roofs, fixtures, slopes, rotated houses, and the civic dome.
       const samples = [[-66, -65], [-66, -66.65], [-65.85, -66.65], [39, 35], [6, -63], [8.4, -62.4], [14, -62]].map(([x, z]) => [x * CITY_SCALE, z * CITY_SCALE]);
-      const houseRoof = city.obstacles.find(o => o.shape instanceof R.ConvexPolyhedron
+      const houseRoof = city.obstacles.find(o => o.owner?.kind === 'building' && o.shape instanceof R.ConvexPolyhedron
         && Math.abs(o.half.y - 1.25 * CITY_SCALE) < .01 && Math.abs(o.rotation.y) > .01);
       assert(houseRoof, 'rotated house fixture missing');
       for (const dx of [-3, 0, 3]) {

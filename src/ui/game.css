@@ -141,20 +141,14 @@ kbd {
   position: absolute;
   bottom: var(--bottom);
   left: var(--left);
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  width: 122px;
-  padding: 6px;
-  font-size: 11px;
-  color: var(--muted);
+  width: 182px;
+  padding: 0;
+  overflow: hidden;
   border-radius: 14px;
+  background: linear-gradient(#0a2341ee, #103c60e8);
+  border-color: #a3e3ff99;
 }
-.radar svg { display: block; width: 100%; aspect-ratio: 1; background: #223a64; border-radius: 8px; }
-.radar-land { fill: #285b73; stroke: #7acdce; stroke-width: 3; }
-.radar-road { fill: none; stroke: #b6d6e5; opacity: .7; stroke-width: 5; }
-.radar-pulse { fill: #72e3f73d; stroke: var(--accent); stroke-width: 2; }
-.radar-player { fill: #fff5e0; stroke: #172449; stroke-width: 2; }
+.radar canvas { display: block; width: 100%; aspect-ratio: 3 / 2; }
 
 .flight-controls {
   position: absolute;
@@ -452,7 +446,7 @@ kbd {
 }
 @media (any-pointer: coarse), (max-width: 820px) {
   .game-header kbd, .flight-controls kbd, .mouse-look-hint { display: none; }
-  .radar { bottom: auto; top: calc(var(--top) + 53px); width: 68px; min-height: 44px; padding: 4px; }
+  .radar { bottom: auto; top: calc(var(--top) + 53px); width: clamp(68px, calc(100svh - 250px), 126px); border-radius: 10px; }
   .game-hud {
     --pad: clamp(132px, 36vmin, 184px);
     --key: clamp(50px, 14vmin, 76px);
@@ -555,9 +549,9 @@ kbd {
   .keyboard-guide { display: none; }
   .touch-guide { display: block; }
 }
-@media (max-width: 365px) {
+@media (max-width: 440px) {
   :root { --left: max(7px, env(safe-area-inset-left)); --right: max(7px, env(safe-area-inset-right)); }
-  .flight-instruments { max-width: calc(100vw - var(--left) - var(--right) - 74px); flex-wrap: wrap; gap: 3px 6px; }
+  .flight-instruments { max-width: calc(100vw - var(--left) - var(--right) - 134px); flex-wrap: wrap; gap: 3px 6px; }
   .flight-controls .release-button { top: calc(var(--top) + 110px); }
 }
 @media (any-pointer: coarse) and (orientation: landscape) {

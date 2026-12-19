@@ -2,6 +2,7 @@ import * as THREE from 'three'
 
 /** Bounded camera-only shake: no postprocessing, particles, timers, or per-frame allocations. */
 export class ImpactShake {
+  private rumble = 0
   private trauma = 0
   private time = 0
   private position = new THREE.Vector3()
@@ -12,14 +13,20 @@ export class ImpactShake {
   private applied = false
 
   hit(speed: number) { this.trauma = Math.min(1, this.trauma + THREE.MathUtils.clamp(speed / 180, .2, .5)) }
-  clear() { this.trauma = 0 }
+  collapseHit(speed: number, distance: number) {
+    const near = Math.max(0, 1 - distance / 90)
+    this.trauma = Math.max(this.trauma, near * Math.min(.56, speed / 95))
+  }
+  clear() { this.trauma = this.rumble = 0 }
 
-  apply(camera: THREE.Camera, dt: number) {
+  apply(camera: THREE.Camera, dt: number, collapse = 0) {
     this.time += Math.max(0, dt)
     this.trauma = Math.max(0, this.trauma - Math.max(0, dt) * 2.8)
-    if (this.trauma <= 0) return
+    const target = .19 * collapse * collapse
+    this.rumble = THREE.MathUtils.damp(this.rumble, target, 10, dt)
+    if (this.trauma <= 0 && this.rumble < .0001) return
     this.position.copy(camera.position); this.rotation.copy(camera.quaternion)
-    const strength = this.trauma * this.trauma, t = this.time
+    const strength = Math.max(this.trauma * this.trauma, this.rumble), t = this.time
     this.offset.set(Math.sin(t * 83) * .065, Math.sin(t * 101 + .7) * .045, 0)
       .multiplyScalar(strength).applyQuaternion(this.rotation)
     this.angles.set(Math.sin(t * 71) * .012 * strength, Math.sin(t * 89 + 2) * .009 * strength, Math.sin(t * 63) * .007 * strength)

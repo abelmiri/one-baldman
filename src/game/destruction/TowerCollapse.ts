@@ -1,0 +1,554 @@
+import * as THREE from 'three'
+import RAPIER from '@dimforge/rapier3d'
+import { BUILDING_GRAVITY_SCALE, FallingStoreys, collapseGain, movingSurfaces, readImpacts, type Strike } from './FallingStoreys'
+import { subtractBox, TowerSupports } from './TowerDamage'
+import { CITY_SCALE } from '../world/cityLayout'
+import type { Destructible, DestructiblePart } from './LaserDestruction'
+
+export type Tower = { center: THREE.Vector3; width: number; floors: number; pitch: number; footprint: { height: number } }
+type Piece = { matrix: THREE.Matrix4; mesh: THREE.InstancedMesh; index: number }
+type Support = { collider: RAPIER.Collider; position: THREE.Vector3; rotation: THREE.Quaternion }
+const identity = new THREE.Quaternion()
+type Level = { pieces: Piece[]; supports: Support[]; broken: boolean; offset: number }
+const hidden = new THREE.Matrix4().makeScale(0, 0, 0)
+const fallAcceleration = 9.81 * BUILDING_GRAVITY_SCALE
+const packed = .29 // metres of concrete and crushed facade remaining per floor
+
+/** Keep supported lower floors in place. Only the unsupported stack above
+ * the failing storey rotates and drops onto the compacted slabs. */
+export class TowerCollapse {
+  private levels: Level[]
+  private mesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>
+  private flying: { body: RAPIER.RigidBody; scale: THREE.Vector3; index: number; age: number }[] = []
+  private pose = new THREE.Matrix4()
+  private position = new THREE.Vector3()
+  private rotation = new THREE.Quaternion()
+  readonly removed = new THREE.Box3()
+  private standing: number
+  private first = -1
+  private packedFloors = 0
+  private downwardImpulse = 0
+  private settling = 0
+  private movingCuts: { point: THREE.Vector3; radius: number; speed: number }[] = []
+  private detached: FallingStoreys[] = []
+  private supports: TowerSupports
+  private vacant: number[] = []
+  private toward = new THREE.Vector3()
+  private lean = 0
+  private speed = 0
+  private drop = 0
+  private crushed = 0
+  private count = 0
+  private tower: Tower
+  private roof: Level
+
+  constructor(root: THREE.Group, private world: RAPIER.World, owner: Destructible,
+    private strike: Strike,
+    private ground: (collider: RAPIER.Collider) => boolean,
+    private canFracture: (collider: RAPIER.Collider) => boolean,
+    private remove: (collider: RAPIER.Collider) => void,
+    private add: (desc: RAPIER.ColliderDesc) => RAPIER.Collider,
+    private burst: (point: THREE.Vector3, width: number, speed: number) => void) {
+    const { floors, pitch } = this.tower = owner.tower!
+    this.standing = floors
+    const height = floors * pitch
+    const coreAlongX = Math.abs(owner.parts[0].matrix.elements[0]) < .01
+    this.supports = new TowerSupports(this.tower.center, this.tower.width, coreAlongX)
+    const level = (): Level => ({ pieces: [], supports: [], broken: false, offset: 0 })
+    this.levels = Array.from({ length: floors }, level)
+    this.roof = level()
+    // Only damaged towers need independently movable sections of the long
+    // window frames and glass. All other pieces keep their original draw calls.
+    const long = (part: DestructiblePart) => part.matrix.elements[5] > height - .01
+    const capacity = (owner.parts.filter(long).length + 18) * floors + 1024
+    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ roughness: .86 }), capacity)
+    this.mesh.name = 'Tower sections'
+    this.mesh.frustumCulled = false
+    this.mesh.castShadow = this.mesh.receiveShadow = true
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    root.add(this.mesh)
+    const at = (y: number) => y >= height - .45 ? this.roof : this.levels[Math.max(0, Math.floor(y / pitch))]
+    for (const part of owner.parts) {
+      if (!part.mesh || part.index === undefined) continue
+      if (!long(part)) {
+        at(part.matrix.elements[13]).pieces.push({ mesh: part.mesh, index: part.index, matrix: part.matrix })
+        continue
+      }
+      part.mesh.setMatrixAt(part.index, hidden)
+      part.mesh.instanceMatrix.needsUpdate = true
+      for (let i = 0; i < floors; i++) {
+        const m = part.matrix.clone()
+        m.elements[5] = pitch
+        m.elements[13] = (i + .5) * pitch
+        this.piece(this.levels[i], m, part.color)
+      }
+    }
+    for (const collider of [...owner.colliders]) {
+      const position = new THREE.Vector3().copy(collider.translation())
+      const half = collider.shape instanceof RAPIER.Cuboid && collider.shape.halfExtents
+      if (half && half.y > height / 2 - .01) {
+        const rotation = collider.rotation()
+        remove(collider)
+        for (let i = 0; i < floors; i++) {
+          const p = position.clone().setY((i + .5) * pitch)
+          const wall = add(RAPIER.ColliderDesc.cuboid(half.x, pitch / 2, half.z)
+            .setRotation(rotation).setTranslation(p.x, p.y, p.z))
+          this.levels[i].supports.push({ collider: wall, position: p, rotation: new THREE.Quaternion().copy(rotation) })
+        }
+      } else at(position.y).supports.push({ collider, position, rotation: new THREE.Quaternion().copy(collider.rotation()) })
+    }
+    this.upload()
+  }
+
+  get falling() { return this.first >= 0 }
+
+  /** Damage is spatial. Repeated contact through the same opening removes no
+   * additional support, and unrelated floors retain their full strength. */
+  damage(point: THREE.Vector3, direction: THREE.Vector3, radius: number, depth: number, floorY?: number) {
+    if (this.falling) return false
+    const { pitch, floors, center } = this.tower
+    this.removed.makeEmpty()
+    const cut = new THREE.Box3().setFromPoints([point, point.clone().addScaledVector(direction, depth)])
+    for (const key of ['x', 'y', 'z'] as const) {
+      const extent = Math.max(.42, radius * Math.sqrt(Math.max(0, 1 - direction[key] ** 2)))
+      cut.min[key] -= extent
+      cut.max[key] += extent
+    }
+    if (floorY !== undefined) cut.min.y = Math.max(cut.min.y, floorY)
+    if (cut.isEmpty()) return false
+    // Break the corners off larger openings without tessellating the whole wall.
+    const slices = [cut]
+    if (radius > 1 && Math.abs(direction.y) < .6) {
+      const across = Math.abs(direction.x) > Math.abs(direction.z) ? 'z' : 'x'
+      const middle = cut.clone()
+      const inset = (cut.max.y - cut.min.y) * .2
+      middle.min.y += inset
+      middle.max.y -= inset
+      slices[0] = middle
+      const lower = cut.clone(), upper = cut.clone()
+      lower.max.y = middle.min.y
+      upper.min.y = middle.max.y
+      lower.min[across] += radius * .4
+      lower.max[across] -= radius * .27
+      upper.min[across] += radius * .25
+      upper.max[across] -= radius * .44
+      slices.push(lower, upper)
+    }
+    let changed = false
+    const bottom = Math.max(0, Math.floor(cut.min.y / pitch) - 1)
+    const top = Math.min(floors, Math.floor(cut.max.y / pitch) + 1)
+    for (let i = bottom; i <= top; i++) {
+      const level = this.levels[i] ?? this.roof
+      if (level.broken) continue
+      let bias: THREE.Vector3 | undefined
+      for (const slice of slices) {
+        if (!this.cutLevel(level, slice)) continue
+        changed = true
+        if (i === floors || slice.min.y >= (i + 1) * pitch || slice.max.y <= i * pitch + .36) continue
+        bias = this.supports.sever(i, slice, center, (floors - i) / floors)
+        if (bias) break
+      }
+      if (!bias) continue
+      this.settling = this.downwardImpulse = 0
+      this.first = i
+      this.crushed = this.speed = this.drop = 0
+      this.lean = Math.min(1, bias.length() / 7)
+      this.toward.copy(bias).normalize()
+      this.fail(i)
+      if (this.lean > .12) this.detach(i)
+      break
+    }
+    if (changed) this.upload()
+    return changed
+  }
+
+  /** Only the failed course packs onto the stump. Give the higher stories
+   * their own velocities and let contacts decide where they break and land. */
+  private detach(first: number) {
+    const { center, width, pitch, floors } = this.tower
+    const falling = new FallingStoreys(this.world, width, this.toward.clone(), this.strike,
+      (collider, normal, impulsePerMass) => {
+        if (this.canFracture(collider)) return true
+        // A loaded floor can crush the top of its own stump, but never
+        // break the linked stack by grazing a wall or an adjacent seam.
+        if (this.falling || this.settling > 0 || !this.standing || normal.y < .7) return false
+        const top = this.levels[this.standing + this.packedFloors - 1]
+        if (!top?.supports.some(s => s.collider === collider)) return false
+        this.downwardImpulse = Math.max(this.downwardImpulse, impulsePerMass * normal.y)
+        return true
+      }, this.burst,
+      (matrix, color) => {
+        const index = this.slot()
+        this.mesh.setColorAt(index, color)
+        this.mesh.count = this.count
+        this.mesh.instanceColor!.needsUpdate = true
+        return { matrix, mesh: this.mesh, index }
+      }, this.ground, piece => { if (piece.mesh === this.mesh) this.vacant.push(piece.index) })
+    this.detached.push(falling)
+    // Each pair shares a body until ground contact. The actual floor and wall shapes
+    // retain any openings cut before failure, including the rooftop fixtures.
+    for (let i = first + 1; i < this.standing; i += 2) {
+      const end = Math.min(this.standing, i + 2)
+      const levels = this.levels.slice(i, end)
+      if (end === this.standing) levels.push(this.roof)
+      const p = center.clone().setY((i + end) * pitch / 2)
+      const panels = levels.flatMap(level => level.pieces)
+      // The city batches are culled at their original street coordinates.
+      // Transfer moving boxes to this tower's uncropped batch before flight.
+      for (const piece of panels) {
+        if (piece.mesh === this.mesh || piece.mesh.geometry.type !== 'BoxGeometry') continue
+        const color = new THREE.Color()
+        piece.mesh.getColorAt(piece.index, color)
+        piece.mesh.setMatrixAt(piece.index, hidden)
+        piece.mesh.instanceMatrix.needsUpdate = true
+        piece.index = this.slot()
+        piece.mesh = this.mesh
+        this.mesh.setColorAt(piece.index, color)
+        this.mesh.setMatrixAt(piece.index, piece.matrix)
+      }
+      const colliders = levels.flatMap(level => level.supports.map(s => s.collider))
+      if (colliders.length) falling.release(p, (end - i) * pitch, p.y - first * pitch, this.lean, panels, colliders, this.remove)
+      else for (const part of panels) {
+        part.mesh.setMatrixAt(part.index, hidden)
+        part.mesh.instanceMatrix.needsUpdate = true
+      }
+      for (const level of levels) {
+        level.broken = true
+        level.pieces = []
+        level.supports = []
+      }
+    }
+    // A second failure may dislodge the crushed course from a previous one.
+    for (let i = this.standing; i < floors; i++) {
+      const level = this.levels[i]
+      if (!level.supports.length) continue
+      const p = center.clone().setY(i * pitch + packed / 2 - level.offset)
+      const panels = level.pieces.map(piece => {
+        const matrix = piece.matrix.clone()
+        matrix.elements[13] -= level.offset
+        return { ...piece, matrix }
+      })
+      falling.release(p, packed, p.y - first * pitch, this.lean, panels, level.supports.map(s => s.collider), this.remove)
+      level.pieces = []
+      level.supports = []
+    }
+    if (first + 1 === this.standing) this.clearLevel(this.roof)
+    this.standing = first
+    this.packedFloors = 1
+    this.first = -1
+    this.tower.footprint.height = (first * pitch + packed) / CITY_SCALE
+  }
+
+  levelAt(listener: THREE.Vector3) {
+    let peak = 0
+    if (this.falling) {
+      const { center, pitch } = this.tower
+      const y = this.first * pitch + this.crushed * packed
+      const distance = Math.hypot(listener.x - center.x, listener.y - y, listener.z - center.z)
+      peak = collapseGain(distance, this.speed)
+    }
+    for (const stack of this.detached) peak = Math.max(peak, stack.levelAt(listener))
+    return peak
+  }
+
+  hit(point: THREE.Vector3Like, radius: number, speed: number) {
+    if (!this.movingCuts.some(c => c.point.distanceToSquared(point) < c.radius ** 2)) {
+      this.movingCuts.push({ point: new THREE.Vector3().copy(point), radius, speed })
+    }
+  }
+
+  contacts() {
+    // Vertical collapses slide existing fixed colliders down in city space.
+    // Cut in the original level coordinates, then restore its current offset.
+    for (const { point, radius, speed } of this.movingCuts) {
+      if (!this.falling) break
+      let changed = false
+      for (let i = this.first + this.crushed + 1; i <= this.standing; i++) {
+        const level = this.levels[i] ?? this.roof
+        const offset = level.offset
+        const local = point.clone().setY(point.y + offset)
+        if (Math.abs(local.y - i * this.tower.pitch) > radius + 8) continue
+        if (!this.cutLevel(level, new THREE.Box3(local.clone().addScalar(-radius), local.addScalar(radius)))) continue
+        changed = true
+        level.offset = NaN
+        this.move(level, offset)
+      }
+      if (changed) {
+        this.upload()
+        this.burst(point, radius * 2, speed)
+      }
+    }
+    this.movingCuts.length = 0
+    for (const falling of this.detached) falling.contacts()
+    // Multiple manifolds during a single step count as one floor impact.
+    if (!this.settling && this.downwardImpulse > 0) this.crushLowerFloor()
+    for (const piece of this.flying) readImpacts(this.world, piece.body, this.strike)
+  }
+
+  private crushLowerFloor() {
+    this.standing--
+    this.packedFloors++
+    this.fail(this.standing, this.standing)
+    this.settling = this.tower.pitch - packed
+    // Fracture dissipates most of the impulse. Carry only the remainder
+    // into the next slab, and only once the falling course reaches it.
+    this.downwardImpulse = Math.min(3.4, this.downwardImpulse) * .53
+    this.upload()
+  }
+
+  private cutLevel(level: Level, cut: THREE.Box3) {
+    let changed = false
+    const bounds = new THREE.Box3(), size = new THREE.Vector3()
+    const unit = new THREE.Box3(new THREE.Vector3(-.5, -.5, -.5), new THREE.Vector3(.5, .5, .5))
+    for (let i = level.pieces.length - 1; i >= 0; i--) {
+      const { matrix, mesh, index } = level.pieces[i]
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
+      const box = mesh.geometry.type === 'BoxGeometry'
+      bounds.copy(box ? unit : mesh.geometry.boundingBox!).applyMatrix4(matrix)
+      if (!cut.intersectsBox(bounds)) continue
+      const pieces = subtractBox(bounds, cut)
+      if (!pieces) continue
+      changed = true
+      const color = new THREE.Color()
+      mesh.getColorAt(index, color)
+      mesh.setMatrixAt(index, hidden)
+      mesh.instanceMatrix.needsUpdate = true
+      level.pieces.splice(i, 1)
+      if (mesh === this.mesh) this.vacant.push(index)
+      if (box) for (const piece of pieces) {
+        piece.getSize(size)
+        const m = new THREE.Matrix4().makeScale(size.x, size.y, size.z).setPosition(piece.getCenter(this.position))
+        this.piece(level, m, color)
+      }
+    }
+    for (let i = level.supports.length - 1; i >= 0; i--) {
+      const { collider, position, rotation } = level.supports[i]
+      const shape = collider.shape
+      if (shape instanceof RAPIER.Cuboid) {
+        size.copy(shape.halfExtents).multiplyScalar(2)
+        bounds.copy(unit).applyMatrix4(this.pose.compose(position, rotation, size))
+      } else {
+        if (!collider.intersectsShape(new RAPIER.Cuboid(...cut.getSize(size).multiplyScalar(.5).toArray()),
+          cut.getCenter(this.position), identity)) continue
+        bounds.copy(cut)
+      }
+      if (!bounds.intersectsBox(cut)) continue
+      const pieces = subtractBox(bounds, cut)
+      if (!pieces) continue
+      changed = true
+      if (shape instanceof RAPIER.Cuboid) {
+        bounds.intersect(cut)
+        const volume = (box: THREE.Box3) => {
+          const v = box.getSize(size)
+          return v.x * v.y * v.z
+        }
+        if (volume(bounds) > volume(this.removed)) this.removed.copy(bounds)
+      }
+      level.supports.splice(i, 1)
+      this.remove(collider)
+      for (const piece of pieces) {
+        const p = piece.getCenter(new THREE.Vector3())
+        piece.getSize(size).multiplyScalar(.5)
+        const part = this.add(RAPIER.ColliderDesc.cuboid(size.x, size.y, size.z).setTranslation(p.x, p.y, p.z))
+        level.supports.push({ collider: part, position: p, rotation: identity })
+      }
+    }
+    return changed
+  }
+
+  private slot() {
+    const slot = this.vacant.pop()
+    if (slot !== undefined) return slot
+    if (this.count === this.mesh.instanceMatrix.count) {
+      const old = this.mesh
+      this.mesh = new THREE.InstancedMesh(old.geometry, old.material, this.count * 2)
+      this.mesh.name = old.name
+      this.mesh.frustumCulled = false
+      this.mesh.castShadow = this.mesh.receiveShadow = true
+      this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      this.mesh.instanceMatrix.array.set(old.instanceMatrix.array)
+      this.mesh.setColorAt(0, new THREE.Color())
+      this.mesh.instanceColor!.array.set(old.instanceColor!.array)
+      for (const level of [...this.levels, this.roof]) for (const piece of level.pieces) {
+        if (piece.mesh === old) piece.mesh = this.mesh
+      }
+      for (const falling of this.detached) falling.remap(old, this.mesh)
+      old.parent!.add(this.mesh)
+      old.removeFromParent()
+      old.dispose()
+    }
+    return this.count++
+  }
+
+  private piece(level: Level, matrix: THREE.Matrix4, color: THREE.Color) {
+    const index = this.slot()
+    this.mesh.setMatrixAt(index, matrix)
+    this.mesh.setColorAt(index, color)
+    level.pieces.push({ matrix, mesh: this.mesh, index })
+  }
+
+  private fail(index: number, base = this.first) {
+    const level = this.levels[index]
+    const { pitch, center, width } = this.tower
+    level.broken = true
+    this.clearLevel(level)
+    const y = index * pitch + packed / 2
+    // Ejected material spreads around the foot of the stack. The upper
+    // courses are narrower, with larger tilted fragments along the edges.
+    const span = width * (1.12 - .49 * (index / this.tower.floors) ** 2)
+    const slab = this.add(RAPIER.ColliderDesc.cuboid(span / 2, packed / 2, span / 2)
+      .setTranslation(center.x, y, center.z))
+    level.supports.push({ collider: slab, position: new THREE.Vector3(center.x, y, center.z), rotation: identity })
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      const edge = i === 0 || i === 3 || j === 0 || j === 3
+      const tilt = edge ? .5 : .09
+      const matrix = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(
+        (Math.random() - .5) * tilt, (Math.random() - .5) * 1.1, (Math.random() - .5) * tilt))
+      matrix.scale(new THREE.Vector3(span / 4 + Math.random() * 2, packed + (edge ? Math.random() : 0),
+        span / 4 + Math.random()))
+      matrix.setPosition(center.x + (i - 1.5) * span / 4 + Math.random() * 2 - 1, y,
+        center.z + (j - 1.5) * span / 4 + Math.random() * 2 - 1)
+      this.piece(level, matrix, new THREE.Color([0x827b70, 0xaca18e, 0x535f62, 0x8f867b][Math.floor(Math.random() * 4)]))
+    }
+    level.offset = NaN
+    const offset = (index - base) * (pitch - packed)
+    const front = center.clone().setY(y - offset)
+    this.move(level, offset)
+    this.burst(front, width, this.speed)
+    if (this.crushed % 3 === 0) this.eject(front)
+  }
+
+  private clearLevel(level: Level) {
+    for (const { mesh, index } of level.pieces) {
+      if (mesh === this.mesh) this.vacant.push(index)
+      mesh.setMatrixAt(index, hidden)
+      mesh.instanceMatrix.needsUpdate = true
+    }
+    level.pieces.length = 0
+    for (const { collider } of level.supports) this.remove(collider)
+    level.supports.length = 0
+  }
+
+  // A few large pieces have real mass and collision. Fine debris is pooled separately.
+  private eject(front: THREE.Vector3) {
+    const angle = Math.PI / 2 * (this.crushed % 4)
+    const axis = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle))
+    const p = front.clone().addScaledVector(axis, this.tower.width * .58 + 2)
+      .addScaledVector(new THREE.Vector3(-axis.z, 0, axis.x), Math.random() * 16 - 8)
+    p.y += 1
+    const scale = new THREE.Vector3(1.8 + Math.random() * 2, .35 + Math.random() * .4, 1.7)
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z)
+      .setLinvel(axis.x * 3, 1.7, axis.z * 3).setAngvel({ x: 1.3, y: .6, z: -1.1 }).setCcdEnabled(true))
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(scale.x / 2, scale.y / 2, scale.z / 2)
+      .setDensity(560).setFriction(.92).setRestitution(.04), body)
+    const index = this.slot()
+    this.mesh.setColorAt(index, new THREE.Color('#81796c'))
+    this.mesh.setMatrixAt(index, this.pose.makeScale(scale.x, scale.y, scale.z).setPosition(p))
+    this.flying.push({ body, scale, index, age: 0 })
+  }
+
+  private move(level: Level, offset: number) {
+    if (level.offset === offset) return
+    level.offset = offset
+    for (const { matrix, mesh, index } of level.pieces) {
+      this.pose.copy(matrix)
+      this.pose.elements[13] -= offset
+      mesh.setMatrixAt(index, this.pose)
+      mesh.instanceMatrix.needsUpdate = true
+    }
+    for (const { collider, position } of level.supports) {
+      this.position.copy(position)
+      this.position.y -= offset
+      collider.setTranslation(this.position)
+      if (this.falling && !level.broken) movingSurfaces.set(collider, this)
+    }
+  }
+
+  // Symmetric support loss still produces a vertical progressive collapse.
+  private draw() {
+    const { pitch, floors } = this.tower
+    const offset = this.crushed * (pitch - packed) + this.drop
+    for (let i = this.first; i < floors; i++) {
+      const collected = i <= this.first + this.crushed
+      const previousDrop = Math.max(0, i - this.standing) * (pitch - packed)
+      this.move(this.levels[i], collected ? (i - this.first) * (pitch - packed) : offset + previousDrop)
+    }
+    this.move(this.roof, offset)
+    this.tower.footprint.height = (this.standing * pitch + this.packedFloors * packed - offset) / CITY_SCALE
+    this.upload()
+  }
+
+  private upload() {
+    this.mesh.count = this.count
+    this.mesh.instanceMatrix.needsUpdate = true
+    this.mesh.instanceColor!.needsUpdate = true
+  }
+
+  step(dt: number) {
+    const { pitch, floors, width, center } = this.tower
+    for (let i = this.flying.length - 1; i >= 0; i--) {
+      const piece = this.flying[i]
+      piece.age += dt
+      if (piece.age > 14) {
+        this.world.removeRigidBody(piece.body)
+        this.mesh.setMatrixAt(piece.index, hidden)
+        this.flying.splice(i, 1)
+      } else {
+        this.pose.compose(this.position.copy(piece.body.translation()), this.rotation.copy(piece.body.rotation()), piece.scale)
+        this.mesh.setMatrixAt(piece.index, this.pose)
+      }
+      this.mesh.instanceMatrix.needsUpdate = true
+    }
+    for (const falling of this.detached) falling.render()
+    if (this.settling > 0) {
+      const travel = pitch - packed
+      const velocity = Math.sqrt(2 * fallAcceleration * Math.max(0, travel - this.settling))
+      this.settling = Math.max(0, this.settling - velocity * dt - .5 * fallAcceleration * dt * dt)
+      for (let i = 1; i < this.packedFloors; i++) {
+        this.move(this.levels[this.standing + i], i * travel - this.settling)
+      }
+      this.tower.footprint.height = (this.standing * pitch + this.packedFloors * packed + this.settling) / CITY_SCALE
+      if (!this.settling) {
+        if (this.standing && this.downwardImpulse > .26) this.crushLowerFloor()
+        else this.downwardImpulse = 0
+      }
+      this.upload()
+    }
+    if (!this.falling) return
+    this.drop += this.speed * dt + .5 * fallAcceleration * dt * dt
+    this.speed += fallAcceleration * dt
+    while (this.drop >= pitch - packed) {
+      this.drop -= pitch - packed
+      this.crushed++
+      if (this.first + this.crushed === this.standing) {
+        this.clearLevel(this.roof)
+        for (let i = this.standing; i < floors; i++) {
+          const level = this.levels[i]
+          for (const support of level.supports) support.collider.setRotation(support.rotation)
+          level.offset = NaN
+          this.move(level, (i - this.first) * (pitch - packed))
+        }
+        this.standing = this.first
+        this.first = -1
+        this.packedFloors += this.crushed
+        const top = this.standing * pitch + packed * this.packedFloors
+        this.tower.footprint.height = top / CITY_SCALE
+        this.burst(center.clone().setY(top), width, this.speed)
+        this.upload()
+        return
+      }
+      const mass = Math.min(floors, floors - this.first + this.crushed)
+      this.speed *= .97 * mass / (mass + 1)
+      this.fail(this.first + this.crushed)
+    }
+    this.draw()
+  }
+
+  dispose() {
+    this.mesh.removeFromParent()
+    this.mesh.geometry.dispose()
+    this.mesh.material.dispose()
+    this.tower.footprint.height = this.tower.floors * this.tower.pitch / CITY_SCALE
+    this.mesh.dispose()
+  }
+}

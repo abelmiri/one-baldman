@@ -80,6 +80,7 @@ export class ClothLab {
   private fog = new THREE.Fog(this.sky, 450, 1100)
   private touchDevice = window.matchMedia('(pointer: coarse)').matches
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 1600)
+  get mapBuildings() { return this.city.mapBuildings }
   private city: City
   private cameraView: CameraView = 'player'
   private ambient = new THREE.HemisphereLight(DAY_AMBIENT, '#799b73', 1.6)
@@ -111,6 +112,7 @@ export class ClothLab {
   private touchFlight = false
   private touchRunning = false
   private touchDescending = false
+  private skipFirstMouseShot = true
   private mouseLaser = false
   private pendingMouseShot = false
   private touchLaser = false
@@ -255,6 +257,7 @@ export class ClothLab {
     this.impactDestructionRecovery = false
     this.destructionContacts.length = 0
     this.clearMovement()
+    this.skipFirstMouseShot = true
     this.laserCharge.reset()
     this.impactDust.clear()
     this.capeMotion = null
@@ -423,6 +426,7 @@ export class ClothLab {
     this.previousClothPositions.set(this.clothPositions)
     this.world.step()
     this.ragdoll.checkForImpact(destructiveContacts)
+    this.city.destruction.afterPhysicsStep()
     for (const contact of this.destructionContacts) this.city.destruction.queueContact(contact.collider, contact.point, contact.normal, contact.speed, this.ragdoll.protectedFloor)
     for (const contact of this.flightContacts) this.city.destruction.queueFlightPath(contact.collider, contact.from, contact.to, contact.normal)
     if (this.ragdoll.copyFlightSegment(this.flightFrom, this.flightTo)) this.city.destruction.continueFlightPath(this.flightFrom, this.flightTo)
@@ -488,7 +492,7 @@ export class ClothLab {
     if (this.settings.playing && this.ragdoll && time - this.telemetryTime > 100) {
       this.telemetryTime = time
       this.onTelemetry({ state: this.ragdoll.flightState, altitude: this.ragdoll.altitude, speed: this.ragdoll.speed,
-        x: this.focus.x, z: this.focus.z, heading: this.ragdoll.viewHeading,
+        x: this.focus.x, z: this.focus.z, heading: this.controls.getAzimuthalAngle() + Math.PI,
         laserCharge: this.laserCharge.level, laserCooling: this.laserCharge.isCooling, laserFiring: this.isFiringLaser })
     }
     if (this.settings.playing && this.cameraView === 'player' && this.ragdoll) {
@@ -514,7 +518,7 @@ export class ClothLab {
     }
     if (this.settings.playing) this.controls.update(delta)
     this.keepCameraAboveGround()
-    this.impactDust.render(this.camera)
+    const dustExposure = this.impactDust.render(this.camera)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
     const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)
     this.windEffect.update(windTime, this.focus,
@@ -538,13 +542,15 @@ export class ClothLab {
       this.blowCooldown = 0
       this.blowEffect.update(0, false, this.blowOrigin, this.blowDirection)
     }
+    const collapse = this.settings.playing ? this.city.destruction.collapseLevel(this.camera.position) : 0
     this.audio.update(this.settings.playing && !document.hidden && document.hasFocus(),
       this.heatVision.group.visible, this.heatVision.isHittingSurface,
-      !!this.ragdoll?.isAirborne, this.ragdoll?.speed ?? 0)
+      !!this.ragdoll?.isAirborne, this.ragdoll?.speed ?? 0, collapse)
     if (this.settings.playing || this.renderDirty) {
-      if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0)
+      if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0, collapse)
       else this.impactShake.clear()
-      this.impactFlash.update(this.cameraView === 'player' ? this.impactTime.scale : 1, this.impactTime.phase, this.camera.aspect)
+      this.impactFlash.update(this.cameraView === 'player' ? this.impactTime.scale : 1, this.impactTime.phase,
+        this.camera.aspect, dustExposure, windTime)
       try { this.renderer.render(this.scene, this.camera) }
       finally { this.impactShake.restore(this.camera) }
       this.renderDirty = false
@@ -589,9 +595,12 @@ export class ClothLab {
     this.playImpact(point, speed)
   }
 
-  private onDebris = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
-    this.impactDust.burst(point, normal, speed)
-    this.playImpact(point, speed, true)
+  private onDebris = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number, width?: number) => {
+    if (width) {
+      this.impactDust.collapse(point, width, speed)
+      this.impactShake.collapseHit(speed, this.camera.position.distanceTo(point))
+    } else this.impactDust.burst(point, normal, speed)
+    this.playImpact(point, speed, !width)
   }
 
   private adaptResolution(frameDelta: number, delta: number) {
@@ -922,7 +931,12 @@ export class ClothLab {
     this.focusGame()
     if (event.pointerType !== 'mouse' || this.cameraView !== 'player') return
     this.lockPointer()
-    if (!this.settings.playing || !this.settings.standing || this.ragdoll?.isReleased || this.ragdoll?.isRecovering) return
+    if (!this.settings.playing) return
+    if (this.skipFirstMouseShot) {
+      this.skipFirstMouseShot = false
+      return
+    }
+    if (!this.settings.standing || this.ragdoll?.isReleased || this.ragdoll?.isRecovering) return
     this.mouseLaser = true
     // A quick click can start and end between rendered frames.
     this.pendingMouseShot = !this.laserCharge.isCooling

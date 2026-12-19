@@ -1,4 +1,6 @@
 import { armScale, armX, armY, legY, standingHeight, torsoY } from './Proportions'
+import { movingSurfaces } from '../destruction/FallingStoreys'
+import { HARD_IMPACT } from '../ImpactTime'
 import { FallPhysics } from './FallPhysics'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -31,7 +33,7 @@ type PoseLink = {
 
 // Physical bodies never collide with the cape. Kinematic copies provide its
 // collision surface and collar anchors, including while the real body ragdolls.
-const BODY_GROUPS = 0x00040005
+const BODY_GROUPS = 0x0004000d // scenery, other limbs and falling storeys
 const GROUND_MOVEMENT_GROUPS = 0x00040001
 const CAPE_PROXY_GROUPS = 0x00080002
 const CAPE_CHEST_PROXY_GROUPS = 0x00280002
@@ -912,6 +914,16 @@ export class Ragdoll {
     return !!hit && hit.normal.y > .65
   }
 
+  // A fast slab hitting an idle hero must never count as a fast hero.
+  private breakMovingSurface(other: RAPIER.Collider, point: THREE.Vector3Like) {
+    const surface = movingSurfaces.get(other)
+    if (!surface || !this.standing || this.released) return false
+    const speed = Math.hypot(this.moveVelocity.length(), this.verticalVelocity)
+    if (!this.collisionProtected && !this.breakingFlight && speed < HARD_IMPACT) return false
+    surface.hit(point, this.breakingFlight ? 2.6 : 1.6, Math.max(HARD_IMPACT, speed))
+    return true
+  }
+
   private sweepForImpact(dt: number, onContact?: ContactHandler) {
     for (const [id, { body, targetPosition }] of this.parts) {
       this.velocity.copy(targetPosition).sub(body.translation()).divideScalar(dt)
@@ -921,6 +933,7 @@ export class Ragdoll {
         const hit = this.world.castShape(collider.translation(), collider.rotation(), this.velocity,
           collider.shape, 0, dt, false, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
           undefined, undefined, undefined, other => {
+            if (movingSurfaces.has(other)) return true
             if (!this.isGroundCollider(other)) return false
             if (this.breakingFlight && this.flightBuilding?.(other)) return false
             this.impactVelocity.copy(this.velocity)
@@ -934,8 +947,9 @@ export class Ragdoll {
             const contact = other.contactCollider(collider, .01)
             return !contact || !this.isSupportContact(contact.normal1)
           })
-        if (hit && !this.isSupportContact(hit.normal1)
-          && !(this.isLowerLeg(id) && this.isWalkableStep(hit.collider, hit.witness1, hit.normal1))) {
+        if (hit && this.breakMovingSurface(hit.collider, hit.witness1)) continue
+        if (hit && (movingSurfaces.has(hit.collider) || (!this.isSupportContact(hit.normal1)
+          && !(this.isLowerLeg(id) && this.isWalkableStep(hit.collider, hit.witness1, hit.normal1))))) {
           this.contactNormal.copy(hit.normal1)
           this.impactVelocity.copy(this.velocity)
           const obstacle = hit.collider.parent()
@@ -959,8 +973,8 @@ export class Ragdoll {
         const collider = body.collider(i)
         const hit = this.world.castShape(collider.translation(), collider.rotation(), this.velocity,
           collider.shape, 0, dt, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-          undefined, undefined, undefined, other => this.isGroundCollider(other) && filter(other))
-        if (!hit) continue
+          undefined, undefined, undefined, other => this.collisionProtected && movingSurfaces.has(other) || this.isGroundCollider(other) && filter(other))
+        if (!hit || this.breakMovingSurface(hit.collider, hit.witness1)) continue
         // During recovery the contact height decides what to clear, including
         // upward-facing ledges that would normally count as walkable support.
         if (this.protectedFloor === undefined && (this.isSupportContact(hit.normal1)
@@ -1009,7 +1023,8 @@ export class Ragdoll {
     for (const [id, { body, previousVelocity }] of this.parts) {
       const collider = body.collider(0)
       this.world.contactPairsWith(collider, other => {
-        if (!this.isGroundCollider(other) || (this.breakingFlight && this.flightBuilding?.(other))) return
+        const moving = movingSurfaces.has(other)
+        if (!moving && (!this.isGroundCollider(other) || (this.breakingFlight && this.flightBuilding?.(other)))) return
         const obstacle = other.parent()
         const footSupport = !clearing && this.standing && id.endsWith('Foot') && this.isFootSupport(other, collider)
         this.world.contactPair(collider, other, (manifold, flipped) => {
@@ -1017,7 +1032,7 @@ export class Ragdoll {
           if (this.fall && this.contactNormal.y > .5 && manifold.numContacts()) this.fall.supported = true
           // The same upward normal is ordinary support when walking and a
           // real impact when a free body lands on a rooftop.
-          if (!clearing && this.standing && (footSupport || this.isSupportContact(this.contactNormal))) return
+          if (!moving && !clearing && this.standing && (footSupport || this.isSupportContact(this.contactNormal))) return
           let deepest = -1, distance = .001
           for (let j = 0; j < manifold.numContacts(); j++) {
             const separation = manifold.contactDist(j)
@@ -1027,7 +1042,8 @@ export class Ragdoll {
           const local = flipped ? manifold.localContactPoint1(deepest) : manifold.localContactPoint2(deepest)
           if (!local) return
           this.contactPoint.copy(local).applyQuaternion(this.q1.copy(other.rotation())).add(other.translation())
-          if (!clearing && this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal)) return
+          if (moving && this.breakMovingSurface(other, this.contactPoint)) return
+          if (!moving && !clearing && this.isLowerLeg(id) && this.isWalkableStep(other, this.contactPoint, this.contactNormal)) return
           this.impactVelocity.copy(previousVelocity)
           if (obstacle) this.impactVelocity.sub(obstacle.velocityAtPoint(this.contactPoint))
           const closing = Math.max(0, -this.impactVelocity.dot(this.contactNormal))

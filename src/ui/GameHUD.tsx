@@ -1,10 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react'
 import type { CameraView, ClothLab, FlightTelemetry } from '../game/ClothLab'
-import {
-  OUTER_ROAD_HALF, OUTER_ROAD_RADIUS, OUTER_CONNECTORS, BRIDGE_CENTER, BRIDGE_JUNCTION,
-  CITY_SCALE, ISLAND_HALF, ISLAND_RADIUS, CITY_STREETS, COASTAL_CONNECTORS,
-  INNER_ROAD_HALF, INNER_ROAD_RADIUS, COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS,
-} from '../game/world/cityLayout'
+import Radar from './Radar'
 import DirectionPad from './DirectionPad'
 import HoldButton from './HoldButton'
 import Wings from './Wings'
@@ -21,35 +17,6 @@ function PowerIcon({ path }: { path: string }) {
 
 const flightLabels: Record<FlightTelemetry['state'], string> = {
   grounded: 'روی زمین', flying: 'در پرواز', landing: 'در حال فرود', released: 'بدن رها', recovering: 'در حال بلندشدن',
-}
-
-function roundedLoop(half: number, radius: number) {
-  const corner = half - radius
-  return `M${-corner} ${-half}H${corner}Q${half} ${-half} ${half} ${-corner}V${corner}
-    Q${half} ${half} ${corner} ${half}H${-corner}Q${-half} ${half} ${-half} ${corner}V${-corner}
-    Q${-half} ${-half} ${-corner} ${-half}Z`
-}
-
-const radarSize = ISLAND_HALF + 9
-const coast = roundedLoop(ISLAND_HALF, ISLAND_RADIUS)
-const roads = roundedLoop(INNER_ROAD_HALF, INNER_ROAD_RADIUS) + roundedLoop(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS)
-  + roundedLoop(OUTER_ROAD_HALF, OUTER_ROAD_RADIUS)
-  + `M${BRIDGE_JUNCTION} ${BRIDGE_JUNCTION}L${BRIDGE_CENTER} ${BRIDGE_CENTER}`
-const streets = [...CITY_STREETS, ...COASTAL_CONNECTORS, ...OUTER_CONNECTORS].map(([x1, z1, x2, z2]) => `M${x1} ${z1}L${x2} ${z2}`).join(' ')
-const radarPosition = (worldPosition: number) => Math.max(-ISLAND_HALF, Math.min(ISLAND_HALF, worldPosition / CITY_SCALE))
-
-function Radar({ telemetry, onOpen }: { telemetry: FlightTelemetry; onOpen: () => void }) {
-  return <button className="radar" type="button" onClick={onOpen} aria-label="باز کردن نقشهٔ شهر">
-    <svg viewBox={`${-radarSize} ${-radarSize} ${radarSize * 2} ${radarSize * 2}`} aria-hidden="true">
-      <path d={coast} className="radar-land" />
-      <path d={roads + streets} className="radar-road" />
-      <g transform={`translate(${radarPosition(telemetry.x)}, ${radarPosition(telemetry.z)})`}>
-        <circle r="19" className="radar-pulse" />
-        <path d="M0 13 -9 -9 0 -4 9 -9Z" transform={`rotate(${-telemetry.heading * 180 / Math.PI})`} className="radar-player" />
-      </g>
-    </svg>
-    <span>نقشه</span>
-  </button>
 }
 
 export default function GameHUD({ lab, telemetrySink, active, view, onOpenMap }: {
@@ -79,7 +46,7 @@ export default function GameHUD({ lab, telemetrySink, active, view, onOpenMap }:
       <span>سرعت <strong dir="ltr">{Math.round(telemetry.speed * 3.6)} km/h</strong></span>
     </div>
 
-    <Radar telemetry={telemetry} onOpen={onOpenMap} />
+    <Radar buildings={lab.current?.mapBuildings} telemetry={telemetry} onOpen={onOpenMap} />
 
     <DirectionPad lab={lab} disabled={disabled} />
 

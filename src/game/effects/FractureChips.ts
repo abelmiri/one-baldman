@@ -23,10 +23,10 @@ export class FractureChips {
     root.add(this.mesh)
   }
 
-  burst(point: THREE.Vector3, normal: THREE.Vector3, speed: number, hot: boolean) {
+  burst(point: THREE.Vector3, normal: THREE.Vector3, speed: number, hot: boolean, width = 0) {
     this.active = true
     const power = THREE.MathUtils.clamp(speed / 40, .25, 1)
-    const count = hot ? 7 : Math.ceil(32 * power)
+    const count = width ? 18 : hot ? 7 : Math.ceil(32 * power)
     for (let i = 0; i < count; i++) {
       const chip = this.chips[this.cursor++ % COUNT]
       chip.age = 0
@@ -37,6 +37,17 @@ export class FractureChips {
       chip.center.copy(point).addScaledVector(chip.velocity, power * .45).addScaledVector(normal, .08)
       chip.velocity.multiplyScalar(power * (2 + 6 * Math.random())).addScaledVector(normal, 2 * power)
       chip.velocity.y += 1.6
+      if (width) {
+        const side = i % 4, sign = side < 2 ? 1 : -1
+        const edge = (Math.random() - .5) * width
+        chip.center.set(point.x + (side % 2 ? edge : sign * width / 2), point.y,
+          point.z + (side % 2 ? sign * width / 2 : edge))
+        chip.velocity.copy(chip.center).sub(point).normalize().multiplyScalar(2 + Math.random() * 7)
+        chip.velocity.y = Math.random() * 5
+        chip.radius = .18 + Math.random() * .85
+        chip.life = 2 + Math.random() * 2
+        chip.spin *= .45
+      }
       chip.color.set(hot ? '#ff8731' : i % 3 ? '#ad967f' : '#65554b')
     }
   }

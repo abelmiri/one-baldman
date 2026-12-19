@@ -8,10 +8,11 @@ import { civicShell } from './CivicShell'
 import { CameraOcclusion } from './CameraOcclusion'
 import {
   OUTER_ROAD_HALF, OUTER_ROAD_RADIUS, OUTER_CONNECTORS, BRIDGE_CENTER, BRIDGE_JUNCTION,
-  CITY_SCALE, GROUND_HEIGHT, ISLAND_HALF, ISLAND_RADIUS, SHORE_HALF, SHORE_RADIUS,
+  CITY_SCALE, BASE_PROP_SCALE, STREET_OBJECT_SCALE, GROUND_HEIGHT, ISLAND_HALF, ISLAND_RADIUS, SHORE_HALF, SHORE_RADIUS,
   INNER_ROAD_HALF, INNER_ROAD_RADIUS, COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, CITY_STREETS, COASTAL_CONNECTORS,
 } from './cityLayout'
 
+type RoofUse = 'helipad' | 'pool' | 'cafe'
 type Shape = 'bulb' | 'box' | 'sphere' | 'rock' | 'cylinder' | 'cone' | 'roof' | 'dome'
 type Instance = DestructiblePart & { surface: CitySurface | null; buildingOwner?: Destructible }
 type BuildingBounds = { origin: THREE.Vector3; inverseRotation: THREE.Quaternion; bounds: THREE.Box3 }
@@ -36,6 +37,7 @@ export class City {
   private batches = new Map<Shape, Instance[]>()
   private occlusion = new CameraOcclusion()
   private occlusionFragments: THREE.Mesh[] = []
+  readonly mapBuildings: { corners: THREE.Vector3[]; height: number }[] = []
   private buildingBounds = new Map<Destructible, BuildingBounds>()
   private treeColliders = new Map<Destructible, RAPIER.ColliderDesc[]>()
   private obstacles: Obstacle[] = []
@@ -70,7 +72,7 @@ export class City {
   private route: THREE.CurvePath<THREE.Vector3>
 
   constructor(scene: THREE.Scene, anisotropy = 1, invalidate: () => void = () => {},
-    dust?: (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => void) {
+    dust?: (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number, width?: number) => void) {
     this.destruction = new LaserDestruction(this.root, dust)
     this.textures = new CityTextures(anisotropy, invalidate)
     this.root.name = 'Reference city'
@@ -140,6 +142,16 @@ export class City {
     this.transform = previous
   }
 
+  // Keep street-level objects in metres while their anchors follow the city grid.
+  private atMeters(x: number, z: number, angle: number, build: () => void, base = -.035, scale = STREET_OBJECT_SCALE) {
+    this.at(x, z, angle, () => {
+      this.transform.scale(new THREE.Vector3().setScalar(1 / CITY_SCALE))
+      this.transform.multiply(new THREE.Matrix4().makeTranslation(0, base, 0))
+      this.transform.scale(new THREE.Vector3().setScalar(scale))
+      build()
+    })
+  }
+
   private put(shape: Shape, color: string, x: number, y: number, z: number,
     sx: number, sy: number, sz: number, rotation = 0, surface: CitySurface | null = null, cameraWall = false, structural = true) {
     const matrix = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
@@ -155,7 +167,7 @@ export class City {
       this.destruction.registerVegetation(instance.geometry.boundingBox!.clone().applyMatrix4(matrix))
     }
     // Ground paths stay in the static city even when the structure above is cut.
-    if (this.structureOwner && (this.fixtureOwner === this.structureOwner || y + sy / 2 > .3
+    if (this.structureOwner && (this.fixtureOwner === this.structureOwner || cameraWall || y + sy / 2 > .3
       || ['rock', 'pebble', 'prop'].includes(this.structureOwner.kind))) this.structureOwner.parts.push(instance)
     if (this.fixtureOwner && this.fixtureOwner === this.structureOwner && structural) {
       this.obstacle(x, y, z, sx, sy, sz, true, shape)
@@ -190,7 +202,7 @@ export class City {
   }
 
   private box(color: string, x: number, y: number, z: number, w: number, h: number, d: number,
-    rotation = 0, surface = this.surfaceForColor(color)) {
+    rotation = 0, surface = this.surfaceForColor(color), storeys?: number) {
     if (this.isBuildingVolume(w, h, d)) {
       const owner = this.structureOwner
       if (owner && !this.buildingBounds.has(owner)) {
@@ -207,7 +219,12 @@ export class City {
         this.buildingBounds.set(owner, { origin: center, inverseRotation, bounds })
       }
       const cosine = Math.cos(rotation), sine = Math.sin(rotation)
-      for (const cell of this.shellLayout(w, h, d, y - h / 2 > .1)) this.put('box',
+      // Bake the footprint once in layout units, including any rotated parent block.
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) =>
+        new THREE.Vector3(x + (cosine * i * w + sine * j * d) / 2, 0, z + (cosine * j * d - sine * i * w) / 2)
+          .applyMatrix4(this.transform).divideScalar(CITY_SCALE))
+      this.mapBuildings.push({ corners, height: y + h / 2 })
+      for (const cell of this.shellLayout(w, h, d, y - h / 2 > .1, storeys)) this.put('box',
         cell.role === 'wall' ? color : cell.role === 'floor' ? '#a29782' : '#c8bea9',
         x + cosine * cell.x + sine * cell.z, y + cell.y, z - sine * cell.x + cosine * cell.z,
         cell.w, cell.h, cell.d, rotation, cell.role === 'wall' ? surface : null, cell.role === 'wall')
@@ -220,32 +237,33 @@ export class City {
     return this.structureOwner?.kind === 'building' && w >= 4 && d >= 4 && h >= 2
   }
 
-  private shellLayout(w: number, h: number, d: number, includeBase: boolean) {
-    const key = `${w},${h},${d},${includeBase}`
+  private shellLayout(w: number, h: number, d: number, includeBase: boolean, storeys?: number) {
+    const key = `${w},${h},${d},${includeBase},${storeys}`
     let cells = this.shellLayouts.get(key)
-    if (!cells) { cells = buildingShell(w, h, d, includeBase); this.shellLayouts.set(key, cells) }
+    if (!cells) { cells = buildingShell(w, h, d, includeBase, storeys); this.shellLayouts.set(key, cells) }
     return cells
   }
 
-  private obstacle(x: number, y: number, z: number, w: number, h: number, d: number, landing = false, geometry: Shape = 'box') {
+  private obstacle(x: number, y: number, z: number, w: number, h: number, d: number, landing = false, geometry: Shape = 'box', storeys?: number) {
     if (geometry === 'box' && this.isBuildingVolume(w, h, d)) {
-      for (const cell of this.shellLayout(w, h, d, y - h / 2 > .1)) this.obstacle(x + cell.x, y + cell.y, z + cell.z,
+      for (const cell of this.shellLayout(w, h, d, y - h / 2 > .1, storeys)) this.obstacle(x + cell.x, y + cell.y, z + cell.z,
         cell.w, cell.h, cell.d, cell.role === 'floor')
       return
     }
     const center = new THREE.Vector3(x, y, z).applyMatrix4(this.transform)
     const rotation = new THREE.Quaternion()
-    this.transform.decompose(new THREE.Vector3(), rotation, new THREE.Vector3())
-    const half = new THREE.Vector3(w, h, d).multiplyScalar(geometry === 'sphere' ? CITY_SCALE : CITY_SCALE / 2)
+    const scale = new THREE.Vector3()
+    this.transform.decompose(new THREE.Vector3(), rotation, scale)
+    const half = new THREE.Vector3(w, h, d).multiply(scale).multiplyScalar(geometry === 'sphere' ? 1 : .5)
     let shape: RAPIER.Shape = new RAPIER.Cuboid(half.x, half.y, half.z)
-    if (geometry === 'sphere' && w === h && w === d) shape = new RAPIER.Ball(w * CITY_SCALE)
+    if (geometry === 'sphere' && w === h && w === d) shape = new RAPIER.Ball(w * scale.x)
     else if (geometry !== 'box') {
       // Match the transformed vertices of the visible rock, roof or fixture.
       const source = this.geometries[geometry].getAttribute('position')
       const vertices = new Float32Array(source.count * 3)
       const bounds = new THREE.Box3()
       for (let i = 0; i < source.count; i++) {
-        const point = new THREE.Vector3(source.getX(i) * w, source.getY(i) * h, source.getZ(i) * d).multiplyScalar(CITY_SCALE)
+        const point = new THREE.Vector3(source.getX(i) * w, source.getY(i) * h, source.getZ(i) * d).multiply(scale)
         point.toArray(vertices, i * 3)
         bounds.expandByPoint(point)
       }
@@ -449,12 +467,15 @@ export class City {
   }
 
   private bench(x: number, z: number, angle = 0) {
-    this.structure('prop', () => this.at(x, z, angle, () => {
-      for (const dx of [-.85, .85]) this.box(C.metal, dx, .38, 0, .12, .8, .75)
-      for (let i = 0; i < 4; i++) this.box('#aa7951', 0, .78, -.3 + i * .2, 2.3, .12, .15)
-      for (let i = 0; i < 3; i++) this.box('#b48a60', 0, 1.1 + i * .2, -.38, 2.3, .15, .1)
-      this.obstacle(0, .43, 0, 2.3, .86, .8)
-      this.obstacle(0, 1.2, -.38, 2.3, .76, .12)
+    this.structure('prop', () => this.atMeters(x, z, angle, () => {
+      for (const dx of [-.72, .72]) {
+        this.box(C.metal, dx, .22, 0, .08, .44, .5)
+        this.box(C.metal, dx, .65, -.31, .07, .58, .07)
+      }
+      for (let i = 0; i < 4; i++) this.box('#aa7951', 0, .44, -.21 + i * .14, 1.95, .06, .125)
+      for (let i = 0; i < 3; i++) this.box('#b48a60', 0, .58 + i * .15, -.255, 1.95, .12, .06)
+      this.obstacle(0, .235, 0, 1.95, .47, .55)
+      this.obstacle(0, .705, -.285, 1.95, .47, .12)
     }))
   }
 
@@ -635,14 +656,14 @@ export class City {
       this.obstacle(0, 23.2, -1, .52, 1.9, .52, true, 'cone')
     }))
     // The wide roof and rotunda load the narrow perimeter walls together.
-    hall.supportLength = 65
+    hall.supportLength = 58.5
     // Symmetrical civic garden and fountain, in the same position as the reference.
     for (const dx of [-17, 29]) {
       this.hedge(dx, -40, 17, 1.3)
       this.tree(dx - 4, -46, 1, true)
       this.tree(dx + 5, -53, .95)
       this.flowers(dx, -43, 8)
-      this.bench(dx, -39.2, Math.PI)
+      for (const offset of [-5, 0, 5]) this.bench(dx + offset, -38.7)
     }
     this.fountain = this.fixture('prop', () => {
       this.put('cylinder', C.trim, 6, .2, -41.5, 3, .6, 3)
@@ -654,10 +675,10 @@ export class City {
     this.box(C.road, 64, .035, -56, 23, .08, 34)
     this.building(65, -69, 9, 5, 1, '#b99e80')
     for (const x of [57, 71]) {
-      for (let z = -62; z <= -43; z += 4.5) {
-        this.box(C.white, x, .09, z, 5, .025, .10)
-        this.box(C.white, x + (x === 57 ? -2.5 : 2.5), .09, z + 2, .1, .025, 4)
+      for (let z = -62.25; z <= -39.75; z += 1.5) {
+        this.box(C.white, x, .09, z, 2.5, .025, .05)
       }
+      this.box(C.white, x + (x === 57 ? -1.25 : 1.25), .09, -51, .05, .025, 22.5)
     }
     for (const [x, z, color] of [[57, -60, '#b74e4c'], [71, -55.5, '#efbe49'], [57, -46.5, '#dce2d9'], [71, -42, '#cbd4d0']] as const) {
       this.car(x, z, color, Math.PI / 2, true)
@@ -760,16 +781,17 @@ export class City {
       this.house(72, 28 + i * 18, color, i === 1 ? '#606c79' : '#637184', -Math.PI / 2, 6.5)
     }
     // Café terrace with striped parasols and little round tables.
-    for (const x of [39, 46, 64]) this.fixture('prop', () => {
-      this.put('cylinder', C.metal, x, .75, 4.7, .07, 1.5, .07)
-      this.put('cylinder', C.trim, x, 1.15, 4.7, .9, .12, .9)
-      this.put('cylinder', '#a99476', x, 1.8, 4.7, .055, 3.6, .055)
-      this.put('cone', x === 39 ? '#cf6a57' : '#f1d8ab', x, 3.3, 4.7, 1.9, .8, 1.9)
+    for (const x of [39, 46, 64]) this.fixture('prop', () => this.atMeters(x, 4.7, 0, () => {
+      this.put('cylinder', C.metal, 0, .38, 0, .07, .76, .07)
+      this.put('cylinder', C.trim, 0, .76, 0, .9, .12, .9)
+      this.put('cylinder', '#a99476', 0, 1.8, 0, .055, 3.6, .055)
+      this.put('cone', x === 39 ? '#cf6a57' : '#f1d8ab', 0, 3.3, 0, 1.9, .8, 1.9)
+      const seat = STREET_OBJECT_SCALE / BASE_PROP_SCALE
       for (const dx of [-1.4, 1.4]) {
-        this.box('#af7f57', x + dx, .65, 4.7, .65, .15, .7)
-        this.box(C.metal, x + dx, .3, 4.7, .1, .6, .5)
+        this.box('#af7f57', dx, .44 * seat, 0, .55 * seat, .08 * seat, .5 * seat)
+        this.box(C.metal, dx, .2 * seat, 0, .1 * seat, .4 * seat, .45 * seat)
       }
-    })
+    }, undefined, BASE_PROP_SCALE))
     for (const z of [9.5, 52]) {
       for (let x = -31; x < 54; x += 10) {
         if (Math.abs(x - 17) < 7) continue
@@ -872,7 +894,9 @@ export class City {
     for (const x of [-35, 24, 68]) this.bin(x, 7)
     for (const side of [-1, 1]) {
       // Keep bins and bollards on the sidewalks between junctions.
-      for (const along of [-72, -61, -50, -39, -28, -17, -8, 8, 17, 28, 39, 50, 61, 72]) {
+      for (const along of [-72, -61, -50, -28, -17, -8, 8, 17, 28, 50, 61, 72]) {
+        this.box(C.stone, along, -.07, side * 125, 3.5, .12, 1.2)
+        this.box(C.stone, side * 125, -.07, along, 1.2, .12, 1.2)
         this.bin(along, side * 125)
         this.bin(side * 125, along)
         for (const dx of [-1.4, 1.4]) {
@@ -887,13 +911,13 @@ export class City {
   }
 
   private bin(x: number, z: number) {
-    this.structure('prop', () => {
-      this.put('cylinder', '#35645c', x, .44, z, .3, .88, .3)
-      this.put('cylinder', C.metal, x, .91, z, .34, .1, .34)
-      this.put('cylinder', '#e6ae58', x, .73, z, .305, .07, .305)
-      this.box(C.metal, x, .99, z, .22, .08, .08)
-      this.obstacle(x, .5, z, .31, 1, .31, false, 'cylinder')
-    })
+    this.structure('prop', () => this.atMeters(x, z, 0, () => {
+      this.put('cylinder', '#35645c', 0, .44, 0, .3, .88, .3)
+      this.put('cylinder', C.metal, 0, .91, 0, .34, .1, .34)
+      this.put('cylinder', '#e6ae58', 0, .73, 0, .305, .07, .305)
+      this.box(C.metal, 0, .99, 0, .22, .08, .08)
+      this.obstacle(0, .5, 0, .31, 1, .31, false, 'cylinder')
+    }))
   }
 
   private districtRoad(half: number, radius: number, samples: number,
@@ -925,6 +949,8 @@ export class City {
   private coastalDistricts() {
     this.districtRoad(COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, 140, COASTAL_CONNECTORS,
       [...COASTAL_CONNECTORS, ...OUTER_CONNECTORS])
+    this.tower(-30, 94, 52, 'cafe', 1)
+    this.tower(58.5, -102, 68, 'helipad', 3)
     // West: waterfront homes. East: a denser row of shops and apartments.
     for (const z of [-62, -5, 23, 54]) {
       this.house(-101, z, '#d4c3a9', '#54747a', -Math.PI / 2, 8)
@@ -939,9 +965,13 @@ export class City {
     this.surface(this.roundShape(115, 20, 5), C.path, -.015, 26, 101)
     for (const x of [-23, -8, 7, 22, 37, 52, 67, 82]) {
       this.tree(x, 108, .9, true)
+      this.bench(x - 3, 104)
       this.bench(x + 3, 104)
-      this.bin(x + 5, 104)
-      this.flowers(x, 96, 7)
+      this.bin(x + 4, 104)
+      this.flowers(x, x === -23 ? 101 : 99, 7)
+    }
+    for (const [i, color] of ['#da946e', '#95bab4', '#e2bd81', '#c28b79'].entries()) {
+      this.building(-16 + 30 * i, 94, 11, 7, 2 + i % 2, color, true)
     }
     for (const x of [-78, -63]) this.house(x, 101, '#e1c4a4', '#a96350', 0, 8)
   }
@@ -980,9 +1010,9 @@ export class City {
           this.house(x, -168.5, color, roofs[index % roofs.length], 0, 7.5)
         }
       }
-      // Cross streets run between the apartment lots at 0 and ±80.
+      // Cross streets run between pairs of apartment lots every 40 units.
       for (let i = 1; i <= 12; i++) {
-        const x = i * 20 - 130
+        const x = i * 20 - 130 + (i % 2 ? 2 : -2)
         const index = i + side * 3
         this.at(x, -137, Math.PI, () => {
           const shops = (i + side) % 3 === 1
@@ -990,13 +1020,116 @@ export class City {
           this.box(C.stone, 0, -.05, 0, 15, .08, 24)
           this.building(0, 0, 11, 12, floors, walls[(index + 2) % walls.length], shops)
           this.tree(-4, 10, .72)
-          if (shops) this.bench(4, 10)
+          this.bench(4, 10)
+          if (shops) this.bench(-4, -9, Math.PI)
         })
       }
+      // Two plots flank each corner office inside the bend of the boulevard.
+      const heights = [[40, 65], [55, 80], [48, 72], [60, 44]][side]
+      this.tower(120, -141, heights[0], side % 2 ? 'cafe' : 'pool', side)
+      this.at(0, 0, Math.PI / 2, () => this.tower(120, 141, heights[1], side === 0 ? 'pool' : 'helipad', (side + 2) % 4))
+      // Seafront sites beyond the last gardens, clear of the bridge approach.
+      this.tower(161.5, -180, [46, 62, 50, 74][side], side % 2 ? 'pool' : 'cafe', (side + 1) % 4)
+      this.tower(180, -161.5, [58, 70, 42, 64][side], side % 2 ? 'helipad' : 'pool', (side + 3) % 4)
       // Leave the southeast diagonal clear for the bridge.
       this.at(128, -128, 3 * Math.PI / 4, () => this.building(0, 0, 16, 12, 5, '#8aacae', false, true))
       if (side !== 3) this.house(155, -155, walls[side], roofs[side], -Math.PI / 4, 10)
     })
+  }
+
+  private tower(x: number, z: number, floors: number, use: RoofUse, style: number) {
+    const width = 10.8, pitch = 1.6, h = floors * pitch
+    const glass = ['#34738b', '#417d79', '#385477', '#536a83'][style]
+    const trim = ['#e3d4b6', '#c2e0d6', '#d1ddeb', '#e9b684'][style]
+    this.box(C.stone, x, -.06, z, 13, .12, 13)
+    const center = new THREE.Vector3(x, 0, z).applyMatrix4(this.transform)
+    const footprintIndex = this.mapBuildings.length
+    const owner = this.structure('building', () => this.at(x, z, 0, () => {
+      this.box(glass, 0, h / 2, 0, width, h, width, 0, null, floors)
+      this.obstacle(0, h / 2, 0, width, h, width, true, 'box', floors)
+      // Wrap the glass shell with one spandrel per storey and continuous fins.
+      for (let face = 0; face < 4; face++) this.at(0, 0, face * Math.PI / 2, () => {
+        for (let f = 0; f < floors; f++) {
+          const belt = f % 10 === 0
+          const depth = belt ? .15 : .04
+          this.put('box', belt ? trim : '#263f53', 0, f * pitch + .13, (width + depth) / 2,
+            width + 2 * depth, belt ? .32 : .18, depth, 0, null, true, false)
+        }
+        for (let i = -4; i <= 4; i++) {
+          const rib = i % (style % 2 ? 2 : 4) === 0
+          this.put('box', rib ? trim : '#233c50', i * 1.32, h / 2, 5.44,
+            rib ? .16 : .055, h, rib ? .21 : .09, 0, null, true, false)
+        }
+        this.box('#183448', 0, .8, 5.51, 2.35, 1.6, .1)
+        this.box(trim, 0, .8, 5.58, .05, 1.6, .04)
+        this.box(trim, 0, 1.66, 5.85, 3.3, .12, 1)
+        this.obstacle(0, 1.66, 5.85, 3.3, .12, 1, true)
+      })
+      this.box(trim, 0, h, 0, 11.15, .28, 11.15)
+      this.obstacle(0, h, 0, 11.15, .28, 11.15, true)
+      this.atMeters(0, 0, 0, () => this.towerRoof(use, trim), (h + .14) * CITY_SCALE, 1)
+    }))
+    owner.tower = { footprint: this.mapBuildings[footprintIndex], center, floors, pitch: pitch * CITY_SCALE, width: width * CITY_SCALE }
+  }
+
+  private towerRoof(use: RoofUse, trim: string) {
+    // All fittings belong to the tower so they disappear with a destroyed roof.
+    const solid = (color: string, x: number, y: number, z: number, w: number, h: number, d: number) => {
+      this.put('box', color, x, y, z, w, h, d)
+      this.obstacle(x, y, z, w, h, d, true)
+    }
+    for (const side of [-12, 12]) {
+      solid('#415463', side, .45, 0, .24, .9, 24)
+      solid('#415463', 0, .45, side, 24, .9, .24)
+      for (const end of [-12, 12]) this.put('bulb', '#ff603b', side, 1, end, .18, .2, .18)
+    }
+    if (use === 'helipad') {
+      this.put('cylinder', '#344651', 0, .09, 0, 10, .18, 10)
+      this.obstacle(0, .09, 0, 10, .18, 10, true, 'cylinder')
+      for (let i = 0; i < 48; i++) {
+        const a = i * Math.PI / 24
+        this.box('#ffca42', Math.sin(a) * 8.6, .19, Math.cos(a) * 8.6, 1.16, .02, .38, a)
+      }
+      for (const x of [-2.4, 2.4]) this.box(C.white, x, .19, 0, 1.3, .02, 9)
+      this.box(C.white, 0, .19, 0, 3.5, .02, 1.4)
+      return
+    }
+    if (use === 'pool') {
+      solid('#189eaf', 0, .12, 0, 10, .24, 17)
+      for (const side of [-1, 1]) {
+        solid(C.white, side * 5.25, .16, 0, .5, .32, 18)
+        solid(C.white, 0, .16, side * 8.75, 10, .32, .5)
+        for (const z of [-6, -2, 2, 6]) {
+          const x = side * 8
+          solid('#a76b43', x, .17, z, 2.3, .34, 1)
+          solid(C.white, x, .39, z, 2.3, .1, 1)
+          solid('#edaa52', x + side * .82, .52, z, .55, .16, .9)
+        }
+      }
+      for (let i = -8; i <= 8; i++) {
+        this.put('box', '#51d8dc', 0, .245, i, 10, .01, .035, 0, null, false, false)
+        this.put('box', '#9deae4', Math.sin(i * 4) * 3, .25, i + .21, .95, .01, .07, .2, null, false, false)
+      }
+      return
+    }
+    // Shaded counter and outdoor tables, leaving the central aisle clear for landing.
+    solid('#865137', 0, 1.5, -10, 15, 3, .35)
+    solid('#a9754d', 0, .55, -6.4, 15, 1.1, .9)
+    solid(C.white, 0, 1.15, -6.4, 15.3, .1, 1.1)
+    for (const x of [-7, 7]) solid(C.metal, x, 1.5, -6.4, .16, 3, .16)
+    solid(trim, 0, 3.1, -8, 16, .2, 5.5)
+    for (let i = 0; i < 16; i++) this.box(i % 2 ? C.white : '#ce5340', i - 7.5, 2.92, -5.25, 1, .38, .12)
+    for (const x of [-6, 6]) for (const z of [-2, 3, 8]) {
+      solid(C.metal, x, 1.3, z, .1, 2.6, .1)
+      this.put('cylinder', '#a86b42', x, .76, z, .88, .1, .88)
+      this.obstacle(x, .76, z, .88, .1, .88, true, 'cylinder')
+      this.put('cone', z === 3 ? C.white : '#db5c44', x, 2.65, z, 2, .7, 2)
+      this.obstacle(x, 2.65, z, 2, .7, 2, true, 'cone')
+      for (const dx of [-1.35, 1.35]) {
+        solid('#70462e', x + dx, .21, z, .36, .42, .36)
+        solid(trim, x + dx, .46, z, .55, .08, .55)
+      }
+    }
   }
 
   private bridge() {
@@ -1029,7 +1162,7 @@ export class City {
   }
 
   private car(x: number, z: number, color: string, angle: number, collision: boolean) {
-    return this.structure('car', () => this.at(x, z, angle, () => {
+    return this.structure('car', () => this.atMeters(x, z, angle, () => {
       this.box('#26363c', 0, .38, 0, 1.65, .3, 3.8)
       this.box(color, 0, .8, 0, 1.85, .7, 4)
       this.box(color, 0, 1.35, -.2, 1.6, .6, 2)
@@ -1042,7 +1175,7 @@ export class City {
         for (const dz of [-1.2, 1.2]) this.put('sphere', '#263037', side * .88, .39, dz, .23, .39, .39)
       }
       if (collision) this.obstacle(0, .8, 0, 1.9, 1.6, 4.1)
-    }))
+    }, collision ? .17 : 0))
   }
 
   private createTraffic() {
@@ -1107,6 +1240,7 @@ export class City {
 
   buildingAt(position: THREE.Vector3) {
     for (const [owner, { origin, inverseRotation, bounds }] of this.buildingBounds) {
+      if (owner.tower && owner.damaged) continue
       const local = this.local.copy(position).sub(origin).applyQuaternion(inverseRotation)
       if (local.x > bounds.min.x + .35 && local.x < bounds.max.x - .35
         && local.z > bounds.min.z + .35 && local.z < bounds.max.z - .35
@@ -1136,12 +1270,12 @@ export class City {
 
   addColliders(world: RAPIER.World) {
     this.occlusion.reset()
-    this.destruction.reset(world)
     // One reusable static environment is attached to each new physics world.
     // Match the walkable pavement height so boots remain above the visible paths.
     const groundHalfHeight = .12 * CITY_SCALE
-    world.createCollider(RAPIER.ColliderDesc.cuboid(SHORE_HALF * CITY_SCALE, groundHalfHeight, SHORE_HALF * CITY_SCALE)
+    const ground = world.createCollider(RAPIER.ColliderDesc.cuboid(SHORE_HALF * CITY_SCALE, groundHalfHeight, SHORE_HALF * CITY_SCALE)
       .setTranslation(0, GROUND_HEIGHT - groundHalfHeight, 0).setFriction(.85))
+    this.destruction.reset(world, ground)
     for (const { center, shape, rotation, owner } of this.obstacles) {
       if (owner?.kind === 'tree') continue
       const collider = world.createCollider(new RAPIER.ColliderDesc(shape)
@@ -1168,8 +1302,9 @@ export class City {
     for (const car of this.traffic) {
       car.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setUserData(car.driver)
         .setTranslation(car.mesh.position.x, 0, car.mesh.position.z).setRotation(car.mesh.quaternion))
-      const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(.95 * CITY_SCALE, .8 * CITY_SCALE, 2 * CITY_SCALE)
-        .setTranslation(0, .8 * CITY_SCALE, 0).setFriction(.6), car.body)
+      const s = STREET_OBJECT_SCALE
+      const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(.95 * s, .8 * s, 2.05 * s)
+        .setTranslation(0, .8 * s, 0).setFriction(.6), car.body)
       this.destruction.register(car.owner, collider)
       car.owner.stop = () => {
         car.owner.velocity = car.body ? new THREE.Vector3().copy(car.body.linvel()) : new THREE.Vector3()

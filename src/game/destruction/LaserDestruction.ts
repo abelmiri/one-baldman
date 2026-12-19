@@ -1,4 +1,7 @@
 import { FLIGHT_RADIUS, heatBridgeReach, impactRadius, fractureMaterial, isBox, propPieces, type HeatMark, type Damage } from './Fracture'
+import { BUILDING_GRAVITY_SCALE, movingSurfaces } from './FallingStoreys'
+import { TowerCollapse, type Tower } from './TowerCollapse'
+import { HARD_IMPACT } from '../ImpactTime'
 import { pressureWave } from './PressureWave'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -18,6 +21,7 @@ export type DestructiblePart = {
 export type Destructible = {
   kind: CarveInput['kind']; parts: DestructiblePart[]; colliders: RAPIER.Collider[]
   damaged: boolean; transform?: THREE.Object3D; stop?: () => void
+  tower?: Tower
   supportLength?: number
   velocity?: THREE.Vector3
 }
@@ -29,6 +33,7 @@ export function breaksOnContact(owner: Destructible, speed: number) {
 }
 
 type Chunk = { heatMarks?: HeatMark[]; owner: Destructible; solids: LaserSolid[]; mesh: THREE.Mesh; body?: RAPIER.RigidBody; settled?: boolean; debrisAge?: number; idleAge?: number; archiveKey?: string; archiving?: boolean; hydrating?: Promise<boolean>; colliders: RAPIER.Collider[]; cells: Map<LaserSolid, RAPIER.Collider>; connections: SolidConnections }
+type RubbleHit = { target: Destructible | Chunk; point: THREE.Vector3; normal: THREE.Vector3; speed: number; radius: number }
 type LaserHit = { collider: RAPIER.Collider; point: THREE.Vector3; direction: THREE.Vector3; eye: number; radius?: number; depth?: number; surfaceNormal?: THREE.Vector3 }
 type Burn = {
   owner: Destructible; target: Destructible | Chunk; elapsed: number; duration: number; radius?: number; depth?: number
@@ -89,12 +94,16 @@ class PreparedConvexShape extends RAPIER.ConvexPolyhedron {
 export class LaserDestruction {
   readonly objects: Destructible[] = []
   private chunks: Chunk[] = []
+  private collapses = new Map<Destructible, TowerCollapse>()
+  private panel = new THREE.BoxGeometry()
+  private impactPatches = new Map<Destructible, RubbleHit[]>()
   private originalTreeColors = new Map<DestructiblePart, THREE.Color>()
   private fire: FireEffects
   private chips: FractureChips
   private vegetation: THREE.Box3[] = []
   private targets = new Map<number, Destructible | Chunk>()
   private material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .88 })
+  private ground?: RAPIER.Collider
   private world: RAPIER.World | null = null
   private previous = new Map<number, { owner: Destructible; point: THREE.Vector3 }>()
   private burns: Burn[] = []
@@ -116,7 +125,7 @@ export class LaserDestruction {
   private burnMarks: THREE.InstancedMesh<THREE.CircleGeometry, THREE.ShaderMaterial>
   private burnPose = new THREE.Object3D()
   private surfaceAxis = new THREE.Vector3(0, 0, 1)
-  constructor(private root: THREE.Group, private dust: (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => void = () => {}) {
+  constructor(private root: THREE.Group, private dust: (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number, width?: number) => void = () => {}) {
     this.fire = new FireEffects(root)
     this.chips = new FractureChips(root)
     const geometry = new THREE.CircleGeometry(BUILDING_LASER_RADIUS + .05, 24)
@@ -150,11 +159,112 @@ export class LaserDestruction {
     root.add(this.burnMarks)
   }
 
+  private hitTower(owner: Destructible, point: THREE.Vector3, direction: THREE.Vector3,
+    radius: number, depth: number, speed: number, floorY?: number) {
+    if (!this.world || !owner.tower) return false
+    const tower = this.collapses.get(owner) ?? this.prepareTower(owner, this.world)
+    if (!tower.damage(point, direction, radius, depth, floorY)) return false
+    const normal = direction.clone().negate()
+    if (speed && !tower.removed.isEmpty()) {
+      // Feed the actual missing wall section to the same fragment and impulse
+      // path as ordinary loose debris. Subsequent gusts can pick it up again.
+      const size = tower.removed.getSize(new THREE.Vector3())
+      const matrix = new THREE.Matrix4().makeScale(size.x, size.y, size.z)
+        .setPosition(tower.removed.getCenter(new THREE.Vector3()))
+      const part = { geometry: this.panel, matrix, color: owner.parts[0].color }
+      this.shatter({ kind: 'prop', parts: [part], damaged: false, colliders: [] }, point, direction, speed, 2)
+    } else {
+      this.dust(point, normal, 14)
+      this.chips.burst(point, normal, 24, false)
+    }
+    return true
+  }
+
+  private prepareTower(owner: Destructible, world: RAPIER.World) {
+    owner.damaged = true
+    const remove = (collider: RAPIER.Collider) => {
+      this.targets.delete(collider.handle)
+      const index = owner.colliders.indexOf(collider)
+      if (index !== -1) owner.colliders.splice(index, 1)
+      world.removeCollider(collider, true)
+    }
+    const add = (desc: RAPIER.ColliderDesc) => {
+      const collider = world.createCollider(desc.setFriction(.9))
+      this.register(owner, collider)
+      return collider
+    }
+    const up = new THREE.Vector3(0, 1, 0)
+    const tower = new TowerCollapse(this.root, world, owner,
+      (collider, point, normal, speed) => this.strikeNeighbor(owner, collider, point, normal, speed),
+      collider => collider === this.ground,
+      collider => {
+        if (collider === this.ground) return true
+        const other = this.ownerOf(collider)
+        return other !== owner && other?.kind === 'building' && !collider.parent()?.isDynamic()
+      },
+      remove, add, (center, width, speed) => {
+        this.dust(center, up, 24 + speed, width)
+        this.chips.burst(center, up, 40, false, width)
+      })
+    this.collapses.set(owner, tower)
+    return tower
+  }
+
+  private strikeNeighbor(source: Destructible, collider: RAPIER.Collider, point: THREE.Vector3,
+    normal: THREE.Vector3, speed: number) {
+    const target = this.targets.get(collider.handle)
+    if (!target || ('owner' in target && target.body)) return
+    const other = 'owner' in target ? target.owner : target
+    if (other === source || other.kind !== 'building' && other.damaged) return
+    const radius = Math.min(4.8, .9 + speed * .09)
+    const patches = this.impactPatches.get(other) ?? []
+    const patch = patches.find(p => p.normal.dot(normal) > .7 &&
+      p.point.distanceToSquared(point) < Math.max(p.radius, radius) ** 2)
+    const hit = { target, point, normal, speed, radius }
+    if (!patch) patches.push(hit)
+    else if (patch.speed < speed) Object.assign(patch, hit)
+    this.impactPatches.set(other, patches)
+  }
+
+  /** A CCD strike can last just one solver step. Resolve all contacts before
+   * removing any target, since one wall can be struck in several places. */
+  afterPhysicsStep() {
+    for (const collapse of this.collapses.values()) collapse.contacts()
+    for (const [other, patches] of this.impactPatches) {
+      for (const { target, point, normal, speed, radius } of patches) {
+        const direction = normal.clone().negate()
+        if (other.kind !== 'building') {
+          this.shatter(other, point, direction, Math.max(20, speed))
+          break
+        }
+        if (other.tower) this.hitTower(other, point, direction, radius, radius, speed)
+        else if (!this.burns.some(b => b.owner === other && b.tool === 'impact' &&
+          b.worldPoint.distanceToSquared(point) < (b.radius ?? 0) ** 2 && b.worldNormal.dot(normal) > .7)) {
+          this.punch(target, point, direction, normal, 'impact', speed, radius, radius)
+        }
+      }
+    }
+    this.impactPatches.clear()
+  }
+
+  collapseLevel(listener: THREE.Vector3) {
+    let peak = 0
+    for (const collapse of this.collapses.values()) peak = Math.max(peak, collapse.levelAt(listener))
+    return peak
+  }
+
+  private clearCollapses() {
+    for (const collapse of this.collapses.values()) collapse.dispose()
+    this.collapses.clear()
+    this.impactPatches.clear()
+  }
+
   /** A first contact starts an independent fuse; repeated hits never restart it. */
   ignite(collider: RAPIER.Collider, point: THREE.Vector3, direction: THREE.Vector3, normal: THREE.Vector3Like) {
     const target = this.targets.get(collider.handle)
     const owner = target && ('owner' in target ? target.owner : target)
     if (!target || !owner) { this.igniteVegetation(point); return }
+    if (this.collapses.get(owner)?.falling) return
     if (owner.kind === 'building' && Math.hypot(normal.x, normal.y, normal.z) < 1e-4) return
     this.touch(owner)
     if ('owner' in target && this.deferUntilHot(owner, () => this.ignite(collider, point, direction, normal), target)) return
@@ -202,9 +312,16 @@ export class LaserDestruction {
   private punch(target: Destructible | Chunk, point: THREE.Vector3, direction: THREE.Vector3, normal: THREE.Vector3,
     tool: 'pressure' | 'impact' | 'flight', speed: number, radius: number, depth: number, floorY?: number) {
     const owner = 'owner' in target ? target.owner : target
+    if (owner.tower) {
+      if (tool === 'pressure' || speed >= HARD_IMPACT) {
+        this.hitTower(owner, point, direction, radius, depth, speed, floorY)
+      }
+      return
+    }
     this.touch(owner)
     if (this.deferUntilHot(owner, () => this.punch(target, point, direction, normal, tool, speed, radius, depth, floorY))) return
-    if (this.burns.length >= MAX_BURNS) return
+    // Leave space for direct player actions during a large collapse.
+    if (this.burns.length >= MAX_BURNS - (tool === 'impact' ? 16 : 0)) return
     if (this.burns.some(b => b.tool === tool && b.owner === owner &&
       b.worldPoint.distanceToSquared(point) < (tool === 'flight' ? .01 : .25) && b.worldNormal.dot(normal) > .5)) return
     const burn: Burn = { owner, target, tool, speed, radius, depth, floorY, elapsed: 0, duration: 0, dirty: true,
@@ -226,6 +343,14 @@ export class LaserDestruction {
     const owner = target && ('owner' in target ? target.owner : target)
     const distance = from.distanceTo(to)
     if (!target || owner?.kind !== 'building' || distance < 1e-6 || this.burns.length >= MAX_BURNS) return
+    if (owner.tower) {
+      const axis = to.clone().sub(from).normalize()
+      const steps = Math.ceil(distance / FLIGHT_RADIUS)
+      for (let i = 0; i < steps; i++) {
+        this.hitTower(owner, from.clone().lerp(to, i / steps), axis, FLIGHT_RADIUS, distance / steps + FLIGHT_RADIUS, 0)
+      }
+      return
+    }
     if (!this.flightTargets.has(owner)) {
       const bounds = new THREE.Box3()
       for (const part of owner.parts) {
@@ -283,12 +408,16 @@ export class LaserDestruction {
     for (const burn of this.burns) {
       this.burnWorldPose(burn)
       burn.elapsed += Math.max(0, dt)
+      if (burn.owner.tower && burn.elapsed >= burn.duration) {
+        this.hitTower(burn.owner, burn.worldPoint, burn.worldDirection, BUILDING_LASER_RADIUS, BUILDING_LASER_DEPTH, 0)
+      }
     }
+    this.burns = this.burns.filter(burn => !burn.owner.tower || burn.elapsed < burn.duration)
     this.finishCarve()
     if (!this.carveJob) {
       // Use the fuse time to prepare cuts away from the animation thread.
       const first = this.burns.reduce<Burn | undefined>((first, burn) => {
-        if (burn.elapsed < Math.max(0, burn.duration - .5)) return first
+        if (burn.owner.tower || burn.elapsed < Math.max(0, burn.duration - .5)) return first
         return !first || burn.duration - burn.elapsed < first.duration - first.elapsed ? burn : first
       }, undefined)
       if (first) this.startCarve(first.owner)
@@ -690,6 +819,7 @@ export class LaserDestruction {
   }
 
   private resolveBurn(burn: Burn) {
+    if (burn.owner.tower) return !this.collapses.get(burn.owner)?.falling
     if ('owner' in burn.target ? burn.target.mesh.parent : !burn.owner.damaged) return true
     if (burn.tool === 'flight') {
       const next = this.chunks.find(chunk => chunk.owner === burn.owner && chunk.colliders.length)
@@ -744,9 +874,14 @@ export class LaserDestruction {
   blow(origin: THREE.Vector3, direction: THREE.Vector3, range: number, speed: number) {
     if (!this.world || direction.lengthSq() < 1e-8 || range <= 0 || speed <= 0) return
     const axis = direction.clone().normalize()
-    const hits = pressureWave(this.world, origin, axis, range, speed, c => this.targets.get(c.handle))
+    const hits = pressureWave(this.world, origin, axis, range, speed, c => movingSurfaces.get(c) ?? this.targets.get(c.handle))
     let structures = 0, loose = 0
     for (const hit of hits) {
+      const moving = movingSurfaces.get(hit.collider)
+      if (moving) {
+        if (++structures <= 3) moving.hit(hit.point, 1.1 + Math.min(1, hit.speed / 80) * 2.4, hit.speed)
+        continue
+      }
       const target = this.targets.get(hit.collider.handle)
       if (!target) continue
       if ('owner' in target && target.body) {
@@ -866,8 +1001,10 @@ export class LaserDestruction {
   }
 
   /** Call after freeing the previous world; old WASM handles must never be reused. */
-  reset(world: RAPIER.World) {
+  reset(world: RAPIER.World, ground?: RAPIER.Collider) {
+    this.ground = ground
     this.generation++
+    this.clearCollapses()
     this.archive.dispose()
     this.archive = new DestructionArchive()
     this.archiveIndex = 0
@@ -953,9 +1090,15 @@ export class LaserDestruction {
       return false
     }
     for (const hit of resolved) if (hit.owner) this.touch(hit.owner)
+    let towerChanged = false
     const pending = new Map<Chunk, { solids: LaserSolid[]; direction: THREE.Vector3; contact: THREE.Vector3 }>()
     for (const { owner, target, point, direction, eye, radius, depth, surfaceNormal } of resolved) {
       if (!owner) { this.previous.delete(eye); continue }
+      if (owner.tower) {
+        towerChanged = this.hitTower(owner, point, direction, radius ?? BUILDING_LASER_RADIUS,
+          depth ?? BUILDING_LASER_DEPTH, 0) || towerChanged
+        continue
+      }
       if (!owner.damaged) this.activate(owner)
       const previous = interpolate ? this.previous.get(eye) : undefined
       // Fill small gaps while aiming quickly; unrelated targets never share a stroke.
@@ -987,7 +1130,7 @@ export class LaserDestruction {
     }
     for (const [chunk, { solids, direction, contact }] of pending) this.rebuild(chunk, solids, direction, contact)
     if (pending.size) this.burns = this.burns.filter(burn => this.resolveBurn(burn))
-    return pending.size > 0
+    return towerChanged || pending.size > 0
   }
 
   private rebuild(chunk: Chunk, solids: LaserSolid[], direction: THREE.Vector3, contact: THREE.Vector3,
@@ -1064,6 +1207,7 @@ export class LaserDestruction {
         // A worker snapshot may predate settling. Cuts in settled rubble stay static.
         if (chunk.settled) body.setBodyType(RAPIER.RigidBodyType.Fixed, false)
         else {
+          if (chunk.owner.kind === 'building') body.setGravityScale(BUILDING_GRAVITY_SCALE, true)
           // Preserve the velocity field of a previously moving fragment.
           const arm = center.clone().applyQuaternion(rotation)
           body.setLinvel(velocity.clone().add(new THREE.Vector3().crossVectors(angular, arm)), true)
@@ -1192,6 +1336,7 @@ export class LaserDestruction {
   /** All detached debris expires even after settling or being cut again. */
   updateDebris(dt: number, character?: THREE.Vector3) {
     if (!this.world) return
+    for (const collapse of this.collapses.values()) collapse.step(dt)
     const expired = new Set<Chunk>()
     for (const chunk of this.chunks) {
       if (!chunk.body) {
@@ -1242,9 +1387,9 @@ export class LaserDestruction {
   }
 
   groundHeightAt(position: THREE.Vector3, height: number) {
-    if (!this.world || position.y <= height || this.chunks.length === 0) return height
+    if (!this.world || position.y <= height || (!this.chunks.length && !this.collapses.size)) return height
     this.world.intersectionsWithRay(new RAPIER.Ray(position, { x: 0, y: -1, z: 0 }), position.y - height, false, hit => {
-      if (this.targets.has(hit.collider.handle) && hit.normal.y > .65) height = Math.max(height, position.y - hit.timeOfImpact)
+      if (hit.normal.y > .65 && (this.targets.has(hit.collider.handle) || hit.collider.parent()?.userData === 'tower-rubble')) height = Math.max(height, position.y - hit.timeOfImpact)
       return true
     }, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS)
     return height
@@ -1252,7 +1397,9 @@ export class LaserDestruction {
 
   dispose() {
     this.generation++
+    this.clearCollapses()
     this.archive.dispose()
+    this.panel.dispose()
     this.fire.dispose()
     this.chips.dispose()
     this.originalTreeColors.clear()

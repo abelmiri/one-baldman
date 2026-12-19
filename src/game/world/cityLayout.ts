@@ -1,3 +1,5 @@
+export const BASE_PROP_SCALE = 1.12
+export const STREET_OBJECT_SCALE = BASE_PROP_SCALE * 1.2
 export const CITY_SCALE = 2.25
 export const GROUND_HEIGHT = .04 * CITY_SCALE
 const AREA_MULTIPLIER = 4
@@ -27,7 +29,7 @@ export const COASTAL_CONNECTORS = [
 
 export const OUTER_ROAD_HALF = 155
 export const OUTER_ROAD_RADIUS = 40
-export const OUTER_CONNECTORS = [-80, 0, 80].flatMap(offset =>
+export const OUTER_CONNECTORS = [-80, -40, 0, 40, 80].flatMap(offset =>
   [-1, 1].flatMap(side => {
     const start = side * COASTAL_ROAD_HALF, end = side * OUTER_ROAD_HALF
     return [[start, offset, end, offset], [offset, start, offset, end]] as const
