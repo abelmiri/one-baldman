@@ -1,19 +1,21 @@
 import * as THREE from 'three'
 import { GROUND_HEIGHT } from '../world/cityLayout'
+import type { WaterBodyPart } from '../hero/Ragdoll'
 
 type Solver = {
-  advance(dt: number, cur: THREE.Vector3, prev: THREE.Vector3, velocity: THREE.Vector3, radius: number, height: number, hz: number): void
+  advance(dt: number, capsules: Float32Array, count: number, elapsed: number, scale: THREE.Vector3, hz: number): boolean
   reset(): void
   dispose(): void
 }
 type ComputeModule = {
   BANK_GRID: [number, number]
+  MAX_WATER_BODIES: number
   fieldSize: [number, number, number]
   fieldOrigin: [number, number, number]
   fieldSpacing: number
   densityRange: number
-  createPond(seed: Float32Array, bank: Float32Array, onDensity: (data: Uint8Array) => void,
-    onLost: (error: unknown) => void): Promise<Solver | null>
+  createPond(seed: Float32Array, bank: Float32Array, onDensity: (data: Uint8Array, points: Float32Array) => void,
+    onLost: (error: unknown) => void, showParticles: boolean): Promise<Solver | null>
 }
 
 const VERTEX = /* glsl */ `
@@ -31,7 +33,6 @@ uniform sampler2D shoreline;
 uniform vec3 densityOrigin, densityDimensions, normalScale;
 uniform float voxel, densityRange, night, rippleTime;
 uniform mat4 worldToPond, clipFromPond;
-uniform vec4 wakes[4];
 in vec3 pondPoint;
 out vec4 outColor;
 #define gl_FragColor outColor
@@ -92,20 +93,7 @@ void main() {
     .075*cos(dot(stretch,vec2(1.67,1.19))-rippleTime*3.1)+.028*cos(dot(stretch,vec2(-3.6,1.5))+rippleTime*2.2),
     .061*cos(dot(stretch,vec2(.57,2.22))+rippleTime*2.6)+.031*cos(dot(stretch,vec2(1.7,-3.4))-rippleTime*3.9)
   );
-  float wakeLight=0.;
-  vec2 wakeSlope=vec2(0.);
-  for(int i=0;i<4;i++){
-    vec4 w=wakes[i];
-    float age=rippleTime-w.z;
-    if(w.w<=0. || age<0. || age>1.7) continue;
-    vec2 radial=stretch-w.xy;
-    float radius=length(radial);
-    float u=radius-age*3.6;
-    float shape=exp(-u*u*1.9)*exp(-age*1.45)*w.w*smoothstep(.12,.60,radius);
-    wakeSlope+=radial/max(radius,.001)*(cos(u*8.)*shape*.32);
-    wakeLight+=max(0.,cos(u*8.-1.1))*shape;
-  }
-  n=normalize(n+vec3(capillary.x+wakeSlope.x,0.,capillary.y+wakeSlope.y)*max(0.,n.y));
+  n=normalize(n+vec3(capillary.x,0.,capillary.y)*max(0.,n.y)*0.36);
   vec3 v=normalize(-ray/normalScale);
   float facing=clamp(dot(v,n),0.,1.);
   float fresnel=.035+.61*pow(1.-facing,5.);
@@ -115,8 +103,9 @@ void main() {
   float sheen=smoothstep(.37,.82,reflection.y)*(0.55+0.45*reflection.z);
   float optical=1.-exp(-path*2.9);
   vec3 body=mix(vec3(.031,.225,.208),vec3(.009,.098,.14),optical);
-  float crest=smoothstep(.39,.70,p.y)*smoothstep(.11,.55,length(n.xz));
-  vec3 color=(mix(body,sky,fresnel)+sun*vec3(.40,.48,.48)+crest*vec3(.075,.20,.19)+sheen*vec3(.023,.042,.048)+min(wakeLight,.8)*vec3(.062,.13,.13))*mix(1.,.27,night);
+  float crest=smoothstep(.45,.80,p.y)*smoothstep(.09,.43,length(n.xz));
+  float churn=smoothstep(.62,.94,p.y)*smoothstep(.25,.65,length(n.xz));
+  vec3 color=(mix(body,sky,fresnel)+sun*vec3(.40,.48,.48)+crest*vec3(.09,.25,.24)+churn*vec3(.22,.28,.25)+sheen*vec3(.023,.042,.048))*mix(1.,.27,night);
   vec4 clip=clipFromPond*vec4(p,1.);
   gl_FragDepth=clip.z/clip.w*.5+.5;
   float alpha=(.48+.42*max(optical,fresnel))*smoothstep(.013,.082,path);
@@ -125,6 +114,29 @@ void main() {
   #include <colorspace_fragment>
 }
 `
+
+const DOT_VERTEX = /* glsl */ `
+uniform float viewHeight, dotSize;
+void main() {
+  vec4 eye=modelViewMatrix*vec4(position,1.);
+  gl_Position=projectionMatrix*eye;
+  gl_PointSize=clamp(dotSize*viewHeight/max(0.1,-eye.z),1.2,12.);
+}
+`
+const DOT_FRAGMENT = /* glsl */ `
+uniform vec3 waterColor;
+void main() {
+  vec2 p=gl_PointCoord*2.-1.;
+  float r=dot(p,p);
+  if(r>=1.)discard;
+  vec3 n=vec3(p,sqrt(max(0.,1.-r)));
+  float light=max(0.,dot(n,normalize(vec3(-.4,.55,.75))));
+  gl_FragColor=vec4(waterColor*(.44+light*.8),1.-smoothstep(.63,1.,r));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`
+type CapsuleTrack = { a: THREE.Vector3, b: THREE.Vector3, lastA: THREE.Vector3, lastB: THREE.Vector3, synced: boolean }
 
 /** Signed distance and inward direction for both the MLS-MPM bank and the visible water. */
 function shorelineAt(x: number, z: number, outline: THREE.Vector2[]) {
@@ -147,10 +159,16 @@ export class ParkPond {
   readonly center = new THREE.Vector3()
   private readonly scale = new THREE.Vector3()
   private readonly localOutline: THREE.Vector2[]
-  private readonly current = new THREE.Vector3()
-  private readonly previous = new THREE.Vector3()
-  private readonly sweep = new THREE.Vector3()
-  private readonly speed = new THREE.Vector3()
+  private readonly axis = new THREE.Vector3()
+  private readonly rotation = new THREE.Quaternion()
+  private readonly tracks = new Map<WaterBodyPart,CapsuleTrack>()
+  private readonly bufferSize = new THREE.Vector2()
+  private capsuleData = new Float32Array(0)
+  private sampleDelta = 0
+  private readonly inspectParticles = new URLSearchParams(window.location.search).get('pondParticles') === '1'
+  private points?: THREE.Points<THREE.BufferGeometry,THREE.ShaderMaterial>
+  private pointCount = 0
+  private bodyCount = 0
   private readonly transform = new THREE.Matrix4()
   private readonly inverse = new THREE.Matrix4()
   private solver?: Solver
@@ -164,12 +182,8 @@ export class ParkPond {
   private failed = false
   private disposed = false
   private night = 0
-  private hadHero = false
   private reduced = false
   private time = 0
-  private lastWake = -Infinity
-  private wakeIndex = 0
-  private readonly wakes = Array.from({length:4},()=>new THREE.Vector4())
 
   constructor(private parent: THREE.Group, outline: THREE.Vector2[], pondY: number,
     private fallback: THREE.Mesh, private invalidate: () => void) {
@@ -193,8 +207,9 @@ export class ParkPond {
 
   get state() { return this.failed?'fallback':this.active&&this.hasSample?'volumetric':this.loading?'loading':'idle' }
 
-  update(delta: number, camera: THREE.Vector3, pelvis: THREE.Vector3Like | undefined, reduced: boolean) {
+  update(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string,WaterBodyPart> | undefined, reduced: boolean) {
     if(this.disposed||this.failed)return
+    const pelvis=parts?.get('pelvis')?.body.translation()
     const near = pelvis && Math.hypot(pelvis.x-this.center.x,pelvis.z-this.center.z)<48
       && pelvis.y<this.center.y+25 && camera.distanceToSquared(this.center)<100**2
     this.active=Boolean(near)
@@ -204,35 +219,54 @@ export class ParkPond {
       if(this.surface)this.surface.material.uniforms.rippleTime.value=this.time
     }
     this.syncVisibility()
-    if(!near||!pelvis) { this.hadHero=false;return }
+    if(!near||!parts) { this.tracks.clear();this.sampleDelta=0;return }
     if(!this.solver){
       if(!this.loading)void this.connect()
       return
     }
-    this.current.set(pelvis.x,pelvis.y-.82,pelvis.z).applyMatrix4(this.inverse)
-    const intersecting = Math.abs(this.current.x)<2.7 && Math.abs(this.current.z)<1.55 && this.current.y<3.0
-    const crossed = this.hadHero && this.current.distanceToSquared(this.previous)<3.5**2
-    this.sweep.copy(crossed?this.previous:this.current)
-    this.speed.subVectors(this.current,this.sweep).divideScalar(Math.max(delta,1/120)).clampLength(0,12)
-    const radius=(intersecting||crossed&&Math.abs(this.previous.x)<2.7&&Math.abs(this.previous.z)<1.55&&this.previous.y<3.0)?.155:0
-    this.solver.advance(delta,this.current,this.sweep,this.speed,radius,1.1/this.scale.y,this.reduced?15:24)
-    if(intersecting&&this.current.y<.58&&this.current.y>-.35&&this.time-this.lastWake>.23){
-      const horizontal=Math.hypot(this.speed.x*this.scale.x,this.speed.z*this.scale.z)
-      const splash=Math.max(0,-this.speed.y*this.scale.y)
-      const strength=THREE.MathUtils.clamp(.13*horizontal+.095*splash,0,1)
-      if(strength>.16&&shorelineAt(this.current.x,this.current.z,this.localOutline)[0]>.02){
-        this.wakes[this.wakeIndex].set(this.current.x*this.scale.x,this.current.z*this.scale.z,this.time,strength)
-        this.wakeIndex=(this.wakeIndex+1)%this.wakes.length
-        this.lastWake=this.time
+    this.sampleDelta=Math.min(.10,this.sampleDelta+delta)
+    this.bodyCount=this.packCapsules(parts)
+    if(this.solver.advance(delta,this.capsuleData,this.bodyCount,this.sampleDelta,this.scale,this.reduced?15:24)){
+      for(const track of this.tracks.values()){
+        track.lastA.copy(track.a);track.lastB.copy(track.b);track.synced=true
       }
+      this.sampleDelta=0
     }
-    this.previous.copy(this.current)
-    this.hadHero=true
+  }
+
+  private packCapsules(parts: ReadonlyMap<string,WaterBodyPart>) {
+    let count=0
+    for(const part of parts.values()){
+      let track=this.tracks.get(part)
+      if(!track){
+        track={a:new THREE.Vector3(),b:new THREE.Vector3(),lastA:new THREE.Vector3(),lastB:new THREE.Vector3(),synced:false}
+        this.tracks.set(part,track)
+      }
+      const center=part.body.translation()
+      this.axis.copy(part.waterAxis).applyQuaternion(this.rotation.copy(part.body.rotation()))
+      track.a.set(center.x,center.y,center.z).sub(this.axis).applyMatrix4(this.inverse)
+      track.b.set(center.x,center.y,center.z).add(this.axis).applyMatrix4(this.inverse)
+      let a0=track.synced?track.lastA:track.a, b0=track.synced?track.lastB:track.b
+      // Discard teleport history, but sweep between real frames for fast limbs.
+      if(track.a.distanceToSquared(a0)+track.b.distanceToSquared(b0)>12){a0=track.a;b0=track.b}
+      if(Math.min(track.a.y,track.b.y,a0.y,b0.y)>2.25
+        || Math.min(track.a.x,track.b.x,a0.x,b0.x)>2.8 || Math.max(track.a.x,track.b.x,a0.x,b0.x)<-2.8
+        || Math.min(track.a.z,track.b.z,a0.z,b0.z)>1.62 || Math.max(track.a.z,track.b.z,a0.z,b0.z)<-1.62)continue
+      if(count*16>=this.capsuleData.length)continue
+      const offset=count++*16
+      track.a.toArray(this.capsuleData,offset)
+      this.capsuleData[offset+3]=part.waterRadius
+      track.b.toArray(this.capsuleData,offset+4)
+      a0.toArray(this.capsuleData,offset+8)
+      b0.toArray(this.capsuleData,offset+12)
+    }
+    return count
   }
 
   private syncVisibility() {
     const visible=Boolean(this.surface&&this.active&&this.hasSample&&!this.failed&&!this.disposed)
-    if(this.surface)this.surface.visible=visible
+    if(this.surface)this.surface.visible=visible&&!this.inspectParticles
+    if(this.points)this.points.visible=visible&&this.pointCount>0
     this.bed.visible=visible
     this.fallback.visible=!visible
   }
@@ -244,10 +278,10 @@ export class ParkPond {
   }
 
   reset() {
-    this.hadHero=false
+    this.tracks.clear()
+    this.sampleDelta=0
     this.time=0
-    this.lastWake=-Infinity
-    this.wakes.forEach(w=>w.set(0,0,0,0))
+    this.pointCount=0
     this.hasSample=false
     this.solver?.reset()
     this.syncVisibility()
@@ -271,23 +305,26 @@ export class ParkPond {
         mask[i]=Math.round(255*THREE.MathUtils.clamp(a[0]/.9+.5,0,1))
       }
       const particles: number[]=[]
-      for(let y=0;y<3;y++)for(let z=-1.16;z<=1.17;z+=.138)for(let x=-2.31;x<=2.32;x+=.138){
+      for(let y=0;y<3;y++)for(let z=-1.16;z<=1.17;z+=.119)for(let x=-2.31;x<=2.32;x+=.119){
         const a=x+(y%2)*.054, b=z+(y%2)*.047
         if(shorelineAt(a,b,this.localOutline)[0]>.090)particles.push(a,.10+y*.134,b,1)
       }
-      const engine=await module.createPond(new Float32Array(particles),boundary,data=>{
+      this.capsuleData=new Float32Array(module.MAX_WATER_BODIES*16)
+      const engine=await module.createPond(new Float32Array(particles),boundary,(data,points)=>{
         const texture=this.texture, payload=texture?.image.data
         if(this.disposed||!texture||!payload)return
         payload.set(data)
         texture.needsUpdate=true
+        this.setPoints(points)
         this.hasSample=true
         this.syncVisibility()
         if(this.active)this.invalidate()
-      },()=>this.useFallback())
+      },()=>this.useFallback(),this.inspectParticles)
       if(this.disposed){engine?.dispose();return}
       if(!engine){this.useFallback();return}
       this.solver=engine
       this.makeSurface(module,mask,w,h)
+      this.makePoints(this.inspectParticles?particles.length/4:160)
     }catch {
       this.useFallback()
     }finally {this.loading=false}
@@ -310,7 +347,7 @@ export class ParkPond {
       uniforms:{density:{value:this.texture},shoreline:{value:this.bankTexture},
         densityOrigin:{value:new THREE.Vector3(...module.fieldOrigin)},
         densityDimensions:{value:new THREE.Vector3(nx,ny,nz)},
-        voxel:{value:module.fieldSpacing},densityRange:{value:module.densityRange},night:{value:this.night},rippleTime:{value:this.time},wakes:{value:this.wakes},
+        voxel:{value:module.fieldSpacing},densityRange:{value:module.densityRange},night:{value:this.night},rippleTime:{value:this.time},
         normalScale:{value:new THREE.Vector3(1/this.scale.x,1/this.scale.y,1/this.scale.z)},
         worldToPond:{value:this.inverse},clipFromPond:{value:clip}}
     })
@@ -322,6 +359,35 @@ export class ParkPond {
     this.surface.visible=false
     this.surface.onBeforeRender=(_renderer,_scene,camera)=>{clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(this.transform)}
     this.parent.add(this.surface)
+  }
+
+  private makePoints(capacity: number) {
+    const geometry=new THREE.BufferGeometry()
+    geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage))
+    geometry.setDrawRange(0,0)
+    const material=new THREE.ShaderMaterial({vertexShader:DOT_VERTEX,fragmentShader:DOT_FRAGMENT,
+      transparent:true,depthWrite:false,
+      uniforms:{viewHeight:{value:600},dotSize:{value:this.inspectParticles ? .31 : .18},waterColor:{value:new THREE.Color(this.inspectParticles?0x55d8e9:0xa8ebee)}}})
+    this.points=new THREE.Points(geometry,material)
+    this.points.name=this.inspectParticles?'Pond particle inspection':'Pond airborne water particles'
+    this.points.matrix.copy(this.transform)
+    this.points.matrixAutoUpdate=false
+    this.points.frustumCulled=false
+    this.points.visible=false
+    this.points.renderOrder=2
+    this.points.onBeforeRender=renderer=>{
+      material.uniforms.viewHeight.value=renderer.getDrawingBufferSize(this.bufferSize).y
+    }
+    this.parent.add(this.points)
+  }
+
+  private setPoints(data: Float32Array) {
+    if(!this.points)return
+    const position=this.points.geometry.getAttribute('position')
+    this.pointCount=Math.min(position.count,data.length/4)
+    for(let i=0;i<this.pointCount;i++)position.setXYZ(i,data[i*4],data[i*4+1],data[i*4+2])
+    position.needsUpdate=true
+    this.points.geometry.setDrawRange(0,this.pointCount)
   }
 
   private useFallback() {
@@ -340,6 +406,9 @@ export class ParkPond {
     this.surface?.removeFromParent()
     this.surface?.geometry.dispose()
     this.surface?.material.dispose()
+    this.points?.removeFromParent()
+    this.points?.geometry.dispose()
+    this.points?.material.dispose()
     this.bed.removeFromParent()
     this.bed.geometry.dispose()
     this.bed.material.dispose()

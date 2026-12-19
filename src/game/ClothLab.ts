@@ -519,7 +519,7 @@ export class ClothLab {
     if (this.settings.playing) this.controls.update(delta)
     this.keepCameraAboveGround()
     if (this.settings.playing) this.city.updatePond(gameDelta,this.camera.position,
-      this.ragdoll?.parts.get('pelvis')?.body.translation(),this.touchDevice || this.renderScale < .85)
+      this.ragdoll?.parts,this.touchDevice || this.renderScale < .85)
     const dustExposure = this.impactDust.render(this.camera)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
     const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)

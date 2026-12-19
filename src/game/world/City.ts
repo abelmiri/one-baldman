@@ -1,3 +1,4 @@
+import type { WaterBodyPart } from '../hero/Ragdoll'
 import { ParkPond } from '../fluid/ParkPond'
 import { trafficRoutes, type Driver } from './Traffic'
 import * as THREE from 'three'
@@ -1371,8 +1372,8 @@ export class City {
     return this.destruction.groundHeightAt(position, height)
   }
 
-  updatePond(delta: number, camera: THREE.Vector3, pelvis: THREE.Vector3Like | undefined, reduced: boolean) {
-    this.parkPond?.update(delta,camera,pelvis,reduced)
+  updatePond(delta: number, camera: THREE.Vector3, parts: ReadonlyMap<string, WaterBodyPart> | undefined, reduced: boolean) {
+    this.parkPond?.update(delta,camera,parts,reduced)
   }
 
   setNight(night: boolean) {

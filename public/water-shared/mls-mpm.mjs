@@ -1,5 +1,6 @@
 export const MPM_GRID = 28*18*17
 export const BANK_GRID = [48,26]
+export const MAX_WATER_BODIES = 24
 export const PARAMS = 'struct Params { sim: vec4f, ball: vec4f, ballVelocity: vec4f, view: vec4f };'
 
 // Game-only: sampled signed distance and inward normal for the irregular pond.
@@ -24,12 +25,68 @@ fn bankVelocity(q:vec3f,v:vec3f)->vec3f {
   let normal=vec3f(b.y,0,b.z);
   return v-min(0.0,dot(v,normal))*normal;
 }
-fn colliderCenter(x: vec3f)->vec3f {
-  if(p.ball.w<=0.0){return vec3f(0,-20,0);}
-  let shift=p.ball.xyz-p.view.xyz;
-  let f=clamp(dot(x-p.view.xyz,shift)/max(dot(shift,shift),0.0001),0.0,1.0);
-  let base=p.view.xyz+shift*f;
-  return base+vec3f(0,clamp(x.y-base.y,0.0,p.ballVelocity.w),0);
+struct BodyCapsule { a:vec4f, b:vec4f, previousA:vec4f, previousB:vec4f };
+@group(0) @binding(8) var<storage,read> bodies: array<BodyCapsule>;
+struct BodyHit { center:vec3f, radii:vec3f, velocity:vec3f, distance:f32 };
+fn segmentFraction(x:vec3f,a:vec3f,b:vec3f)->f32 {
+  let ab=b-a; return clamp(dot(x-a,ab)/max(dot(ab,ab),0.000001),0.0,1.0);
+}
+fn bodyHit(x:vec3f)->BodyHit {
+  var hit=BodyHit(vec3f(0),vec3f(1),vec3f(0),4.0);
+  for(var i=0u;i<u32(p.sim.y);i++){
+    let limb=bodies[i];
+    let a=limb.a.xyz; let b=limb.b.xyz;
+    let oldA=limb.previousA.xyz; let oldB=limb.previousB.xyz;
+    // A sub-grid limb still couples to nearby particles and grid nodes.
+    let radii=max(vec3f(limb.a.w)/p.ball.xyz,vec3f(0.108,0.072,0.096));
+    let band=radii*3.8;
+    let lower=min(min(a,b),min(oldA,oldB))-band;
+    let upper=max(max(a,b),max(oldA,oldB))+band;
+    if(any(x<lower)||any(x>upper)){continue;}
+    let u=segmentFraction(x/radii,a/radii,b/radii);
+    let now=mix(a,b,u); let old=mix(oldA,oldB,u);
+    let f=segmentFraction(x/radii,old/radii,now/radii);
+    var center=mix(old,now,f);
+    let oldU=segmentFraction(x/radii,oldA/radii,oldB/radii);
+    let past=mix(oldA,oldB,oldU);
+    if(length((x-past)/radii)<length((x-center)/radii)){center=past;}
+    let dist=length((x-center)/radii);
+    if(dist<hit.distance){hit=BodyHit(center,radii,clamp((now-old)*p.sim.z,vec3f(-10),vec3f(10)),dist);}
+  }
+  return hit;
+}
+fn bodyNormal(x:vec3f,h:BodyHit)->vec3f {
+  return normalize((x-h.center)/(h.radii*h.radii)+vec3f(0.00001,0.0001,0.0));
+}
+fn bounceBody(v:vec3f,n:vec3f,bodyVelocity:vec3f)->vec3f {
+  let relative=v-bodyVelocity;
+  return v-min(0.0,dot(relative,n))*n;
+}
+fn bodyMomentum(x:vec3f,v:vec3f)->vec3f {
+  let h=bodyHit(x);
+  if(h.distance>=3.55){return v;}
+  let n=bodyNormal(x,h);
+  var result=v;
+  if(h.distance<1.2){result=bounceBody(v,n,h.velocity);}
+  let bodySpeed=length(h.velocity*p.ball.xyz);
+  let descent=max(0.0,-h.velocity.y*p.ball.y);
+  let approach=max(0.0,dot(h.velocity,n));
+  let envelope=(1.0-smoothstep(0.85,3.55,h.distance))*smoothstep(0.15,0.8,h.distance);
+  let drive=clamp(bodySpeed*0.075+descent*0.12,0.0,2.25)*envelope;
+  let sideways=normalize(vec3f(n.x,0,n.z)+vec3f(0.0001,0,0));
+  // A limb displaces mass, carries fluid tangentially, and ejects it outward/up
+  // at the side of fast contacts. This changes real fluid momentum, not shading.
+  let push=sideways*(10.0+min(descent,18.0))*drive;
+  let lift=vec3f(0,drive*(49.0+min(descent,24.0)*2.7),0);
+  return result+p.sim.x*(push+lift+h.velocity*drive*(1.6+approach));
+}
+fn collideParticle(q:vec3f,v:vec3f)->mat2x3f {
+  let h=bodyHit(q);
+  if(h.distance>=1.0){return mat2x3f(q,v);}
+  let n=bodyNormal(q,h);
+  let d=(q-h.center)/h.radii;
+  let direction=normalize(d+vec3f(0.00001,0.0001,0.0));
+  return mat2x3f(h.center+direction*h.radii*1.05,bounceBody(v,n,h.velocity));
 }
 `
 
@@ -56,12 +113,14 @@ export const makeMpmShader = (uniforms, count, banks = false) => uniforms + '\n'
 '  let a=vec3f(1.5)-f; let b=f-vec3f(1.0); let c=f-vec3f(0.5);',
 '  return array<vec3f,3>(0.5*a*a,vec3f(0.75)-b*b,0.5*c*c);',
 '}',
+...(!banks?[
 'fn hit(x:vec3f,v:vec3f,radius:f32)->vec3f {',
-banks?'  let d=x-colliderCenter(x); let lengthD=length(d);':'  let d=x-p.ball.xyz; let lengthD=length(d);',
+'  let d=x-p.ball.xyz; let lengthD=length(d);',
 '  if(lengthD>=radius){return v;}',
 '  var n=vec3f(0,1,0); if(lengthD>0.0001){n=d/lengthD;}',
 '  return v-min(0.0,dot(v-p.ballVelocity.xyz,n))*n;',
-'}',
+'}'
+]:[]),
 '@compute @workgroup_size(64) fn scatter(@builtin(global_invocation_id) gid:vec3u){',
 '  let i=gid.x; if(i>=count){return;}',
 '  let xp=(pos[i].xyz-origin)/dx; let base=vec3i(floor(xp-vec3f(0.5)));',
@@ -87,17 +146,7 @@ banks?'  let d=x-colliderCenter(x); let lengthD=length(d);':'  let d=x-p.ball.xy
 '  let x=origin+dx*vec3f(node);',
 '  var v=vec3f(f32(atomicLoad(&grid[k].x)),f32(atomicLoad(&grid[k].y)),f32(atomicLoad(&grid[k].z)))/f32(mass);',
 '  v.y-=9.81*p.sim.w*p.sim.w*p.sim.x;',
-...(banks?[
-'  if(p.ball.w>0.0){',
-'    let gap=x-colliderCenter(x); let radius=p.ball.w;',
-'    let influence=1.0-smoothstep(radius,radius*3.0,length(gap));',
-'    let approach=max(0.0,dot(normalize(gap+vec3f(0,0.0001,0)),p.ballVelocity.xyz));',
-'    let impact=min(9.0,max(0.0,-p.ballVelocity.y));',
-'    let strength=min(10.0,approach+impact*0.55)*influence;',
-'    v+=p.sim.x*strength*vec3f(p.ballVelocity.x*0.32,1.9,p.ballVelocity.z*0.32);',
-'  }'
-]:[]),
-'  v=hit(x,v,p.ball.w+dx*0.36);',
+banks?'  v=bodyMomentum(x,v);':'  v=hit(x,v,p.ball.w+dx*0.36);',
 '  for(var a=0u;a<3u;a++){',
 '    if(x[a]<lo[a]+0.11){v[a]=max(v[a],0.0);}',
 '    if(x[a]>hi[a]-0.11){v[a]=min(v[a],0.0);}',
@@ -121,13 +170,17 @@ banks?'  let d=x-colliderCenter(x); let lengthD=length(d);':'  let d=x-p.ball.xy
 '  if(total>0.001){nv/=total;}',
 '  a=clamp(a,vec3f(-32),vec3f(32)); b=clamp(b,vec3f(-32),vec3f(32)); c=clamp(c,vec3f(-32),vec3f(32));',
 '  affine[i]=Affine(vec4f(a,0),vec4f(b,0),vec4f(c,0));',
-'  let dt=p.sim.x; var q=pos[i].xyz+nv*dt; let radius=p.ball.w+0.055;',
-banks?'  let center=colliderCenter(q); let delta=q-center; let distanceBall=length(delta);':'  let center=p.ball.xyz; let delta=q-center; let distanceBall=length(delta);',
+'  let dt=p.sim.x; var q=pos[i].xyz+nv*dt;',
+...(banks?[
+'  let contact=collideParticle(q,nv); q=keepInsideBank(contact[0]); nv=bankVelocity(q,contact[1]);'
+]:[
+'  let radius=p.ball.w+0.055;',
+'  let center=p.ball.xyz; let delta=q-center; let distanceBall=length(delta);',
 '  if(distanceBall<radius){',
 '    nv=hit(q,nv,radius); var n=vec3f(0,1,0); if(distanceBall>0.0001){n=delta/distanceBall;}',
 '    q=center+radius*n;',
-'  }',
-...(banks?['  q=keepInsideBank(q); nv=bankVelocity(q,nv);']:[]),
+'  }'
+]),
 '  let bounded=clamp(q,lo+vec3f(0.055),hi-vec3f(0.055));',
 '  for(var k=0u;k<3u;k++){ if(q[k]!=bounded[k]){nv[k]=0.0;} }',
 '  let j=clamp(pos[i].w*(1.0+dt*(a.x+b.y+c.z)),0.60,1.18);',

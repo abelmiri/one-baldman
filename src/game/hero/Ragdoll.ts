@@ -10,8 +10,12 @@ import { addHeroAppearance } from './HeroAppearance'
 import { LegIK } from './locomotion/LegIK'
 import type { GroundHit } from './locomotion/FootPlanner'
 
-type Part = {
+export type WaterBodyPart = {
   body: RAPIER.RigidBody
+  waterAxis: THREE.Vector3
+  waterRadius: number
+}
+type Part = WaterBodyPart & {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>
   label: string
   previousPosition: THREE.Vector3
@@ -144,13 +148,18 @@ export class Ragdoll {
   constructor(private world: RAPIER.World, private scene: THREE.Scene, z: number, standing: boolean,
     private onImpact: ImpactHandler = () => {}, onAppearanceReady = () => {}) {
     const point = (x: number, y: number, depth = 0) => v(x, y, z + depth)
-    const box = (id: string, label: string, center: THREE.Vector3, size: THREE.Vector3, mass: number, color: string) =>
-      this.addPart(id, label, center,
+    const box = (id: string, label: string, center: THREE.Vector3, size: THREE.Vector3, mass: number, color: string) => {
+      // A rounded box is represented by a short capsule for the liquid solver.
+      const axisIndex = size.x >= Math.max(size.y,size.z) ? 0 : size.y >= size.z ? 1 : 2
+      const radius = Math.max(size.getComponent((axisIndex+1)%3), size.getComponent((axisIndex+2)%3))
+      const axis = new THREE.Vector3().setComponent(axisIndex,Math.max(0,size.getComponent(axisIndex)-radius*.65))
+      return this.addPart(id, label, center,
         new RoundedBoxGeometry(size.x * 2, size.y * 2, size.z * 2, 3, 0.045),
-        RAPIER.ColliderDesc.roundCuboid(size.x - 0.025, size.y - 0.025, size.z - 0.025, 0.025), mass, color)
+        RAPIER.ColliderDesc.roundCuboid(size.x - 0.025, size.y - 0.025, size.z - 0.025, 0.025), mass, color, radius, axis)
+    }
     const ball = (id: string, label: string, center: THREE.Vector3, radius: number, mass: number, color: string) =>
       this.addPart(id, label, center, new THREE.SphereGeometry(radius, 24, 16),
-        RAPIER.ColliderDesc.ball(radius), mass, color)
+        RAPIER.ColliderDesc.ball(radius), mass, color, radius)
     const limb = (id: string, label: string, a: THREE.Vector3, b: THREE.Vector3, radius: number, mass: number) => {
       const length = a.distanceTo(b)
       const rotation = new THREE.Quaternion().setFromUnitVectors(v(0, 1, 0), b.clone().sub(a).normalize())
@@ -158,7 +167,7 @@ export class Ragdoll {
       geometry.applyQuaternion(rotation)
       return this.addPart(id, label, a.clone().add(b).multiplyScalar(0.5), geometry,
         RAPIER.ColliderDesc.capsule(Math.max(0.005, length / 2 - radius), radius).setRotation(rotation),
-        mass, '#234db2')
+        mass, '#234db2', radius, b.clone().sub(a).normalize().multiplyScalar(Math.max(.005,length/2-radius)))
     }
 
     const pelvis = box('pelvis', 'لگن', point(0, torsoY(1.13)), v(0.265, 0.145, 0.16), 9, '#234db2')
@@ -235,7 +244,8 @@ export class Ragdoll {
   }
 
   private addPart(id: string, label: string, position: THREE.Vector3, geometry: THREE.BufferGeometry,
-    collider: RAPIER.ColliderDesc, mass: number, color: string): Part {
+    collider: RAPIER.ColliderDesc, mass: number, color: string,
+    waterRadius: number, waterAxis = new THREE.Vector3()): Part {
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z)
       .setLinearDamping(0.2).setAngularDamping(1.4).setCcdEnabled(true)
@@ -249,7 +259,7 @@ export class Ragdoll {
     mesh.castShadow = mesh.receiveShadow = true
     this.scene.add(mesh)
     const part = {
-      body, mesh, label,
+      body, mesh, label, waterAxis, waterRadius,
       previousPosition: position.clone(),
       previousRotation: new THREE.Quaternion(),
       previousVelocity: new THREE.Vector3(),

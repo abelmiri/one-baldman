@@ -1,0 +1,70 @@
+// Run after tests/park-pond.js in the same dev page.
+// Compares live GPU particle positions, not rendered pixels or animations.
+async page => page.evaluate(async () => {
+  const module=await import('/water-shared/pond-compute.mjs');
+  const {lab}=window.inspectParkWater;
+  const [w,h]=module.BANK_GRID;
+  const banks=new Float32Array(w*h*4);
+  for(let i=0;i<w*h;i++)banks[i*4]=1;
+  const seed=[];
+  for(let y=0;y<3;y++)for(let z=-.77;z<=.77;z+=.135)for(let x=-1.16;x<=1.16;x+=.135)
+    seed.push(x,.1+y*.132,z,1);
+  let resolveSample,rejectSample;
+  const solver=await module.createPond(new Float32Array(seed),banks,(_density,positions)=>{
+    resolveSample?.(positions.slice());
+  },error=>rejectSample?.(error),true);
+  if(!solver)throw Error('WebGPU unavailable for contact test');
+  const scale={x:7.8,y:1.6,z:14.1},caps=new Float32Array(module.MAX_WATER_BODIES*16);
+  const dt=1/30;
+  async function run(limb) {
+    solver.reset();
+    const pose=lab.ragdoll.parts.get(limb);
+    const axis=pose?.waterAxis;
+    let previous;
+    const samples=[];
+    for(let i=0;i<28;i++){
+      const contact=!!pose&&i>=9&&i<=19;
+      const f=(i-9)/10;
+      const x=-.72+f*1.38;
+      const y=.58-.41*Math.sin(Math.PI*Math.min(1,Math.max(0,f)));
+      const center=[x,y,0];
+      const endpoints=[
+        center[0]-((axis?.x||0)/scale.x),center[1]-((axis?.y||0)/scale.y),center[2]-((axis?.z||0)/scale.z),pose?.waterRadius||0,
+        center[0]+((axis?.x||0)/scale.x),center[1]+((axis?.y||0)/scale.y),center[2]+((axis?.z||0)/scale.z),0
+      ];
+      caps.set(endpoints,0);caps.set(previous??endpoints,8);previous=endpoints;
+      const sample=await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('water GPU readback timed out')),4000);
+        resolveSample=p=>{clearTimeout(timer);resolve(p)};
+        rejectSample=e=>{clearTimeout(timer);reject(e)};
+        if(!solver.advance(dt,caps,contact?1:0,dt,scale,30))reject(Error('no solver progress'));
+      });
+      if(!sample.every(Number.isFinite))throw Error('nonfinite MLS-MPM positions');
+      samples.push(sample);
+    }
+    return samples;
+  }
+  function differing(a,b) {
+    let count=0, peak=0;
+    for(let i=0;i<a.length;i+=4){
+      const d=Math.hypot(a[i]-b[i],a[i+1]-b[i+1],a[i+2]-b[i+2]);
+      if(d>.10)count++;
+      peak=Math.max(peak,a[i+1]-b[i+1]);
+    }
+    return {count,peak};
+  }
+  try {
+    const baseline=await run('');
+    const contact={};
+    for(const name of ['leftHand','rightFoot','head','chest']){
+      const samples=await run(name);
+      const before=differing(samples[7],baseline[7]);
+      const during=differing(samples[17],baseline[17]);
+      const after=differing(samples[26],baseline[26]);
+      if(before.count!==0||during.count<8||after.count<8)
+        throw Error(JSON.stringify({name,before,during,after}));
+      contact[name]={movedDuring:during.count,movedAfter:after.count,peakRise:Number(during.peak.toFixed(3))};
+    }
+    return {particles:seed.length/4,contact};
+  } finally {solver.dispose()}
+})

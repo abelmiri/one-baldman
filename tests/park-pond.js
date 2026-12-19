@@ -48,7 +48,8 @@ async page => {
     };
     for(let i=0;i<250&&pond.state!=='volumetric'&&pond.state!=='fallback';i++)await frame();
     assert(pond.state==='volumetric','no volumetric water: '+pond.state);
-    assert(!pond.fallback.visible&&pond.surface.visible,'fallback overlaps active water');
+    const debug=new URLSearchParams(location.search).get('pondParticles')==='1';
+    assert(!pond.fallback.visible&&pond.surface.visible!==debug,'wrong visible render mode');
     const snapshot=pond.texture.image.data.slice(), version=pond.texture.version;
     assert(snapshot.length===57970&&snapshot.some(x=>x>50),'expected packed density data');
     for(let i=0;i<44;i++){
@@ -60,18 +61,20 @@ async page => {
     let differences=0;
     pond.texture.image.data.forEach((x,i)=>{if(Math.abs(snapshot[i]-x)>24)differences++});
     assert(pond.texture.version>version&&differences>30,'moving real character did not disturb the field');
-    assert(pond.wakes.some(w=>w.w>0),'no character wake was emitted');
+    assert(pond.bodyCount>=15,'game did not send the individual body capsules');
     const captures=pond.texture.version-version;
     lab.settings.playing=false;
     lab.renderer.render(lab.scene,lab.camera);
     const withWater=lab.renderer.domElement.toDataURL();
-    pond.surface.visible=false;
+    const rendered=debug?pond.points:pond.surface;
+    assert(pond.pointCount>0,'no actual water particles reached the renderer');
+    rendered.visible=false;
     lab.renderer.render(lab.scene,lab.camera);
     assert(lab.renderer.domElement.toDataURL()!==withWater,'water did not change actual rendered pixels');
-    pond.surface.visible=true;
+    rendered.visible=true;
     lab.renderer.render(lab.scene,lab.camera);
     window.inspectParkWater={lab,pond};
-    return {dynamic:true,differences,captures,state:pond.state,nearOnly:true};
+    return {dynamic:true,differences,captures,bodyCount:pond.bodyCount,droplets:pond.pointCount,state:pond.state,debug,nearOnly:true};
   });
   const fallbackPage=await page.context().newPage();
   await fallbackPage.addInitScript(()=>Object.defineProperty(navigator,'gpu',{get:()=>undefined,configurable:true}));
@@ -85,7 +88,7 @@ async page => {
     while(hook&&!hook.memoizedState?.current?.ragdoll)hook=hook.next;
     const lab=hook.memoizedState.current, pond=lab.city.parkPond;
     const center=pond.center.clone().add(new T.Vector3(0,1,0));
-    lab.city.updatePond(1/60,center,center,false);
+    lab.city.updatePond(1/60,center,new Map([['pelvis',{body:{translation:()=>center}}]]),false);
     if(pond.state!=='fallback'||!pond.fallback.visible||pond.solver)throw Error('WebGL-only fallback unavailable');
     return true;
   });
