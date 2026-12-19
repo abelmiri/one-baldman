@@ -518,6 +518,8 @@ export class ClothLab {
     }
     if (this.settings.playing) this.controls.update(delta)
     this.keepCameraAboveGround()
+    if (this.settings.playing) this.city.updatePond(gameDelta,this.camera.position,
+      this.ragdoll?.parts.get('pelvis')?.body.translation(),this.touchDevice || this.renderScale < .85)
     const dustExposure = this.impactDust.render(this.camera)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
     const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)
@@ -1003,6 +1005,7 @@ export class ClothLab {
     this.ragdoll = null
     this.capeSurface?.dispose()
     this.capeSurface = null
+    this.city.dispose()
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
     this.scene.traverse((object) => {
@@ -1015,7 +1018,6 @@ export class ClothLab {
     })
     geometries.forEach(geometry => geometry.dispose())
     materials.forEach(material => material.dispose())
-    this.city.dispose()
     this.scene.clear()
     this.renderer.dispose()
     this.renderer.domElement.remove()

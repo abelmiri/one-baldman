@@ -1,4 +1,5 @@
-import {camera, fieldSize, buildField, traceField} from './fluid-field.mjs'
+import {makeMpmShader, MPM_GRID} from '../water-shared/mls-mpm.mjs'
+import {camera, fieldSize, buildField, traceField} from '../water-shared/fluid-field.mjs'
 
 const canvas = document.querySelector('#tank')
 const $ = id => document.getElementById(id)
@@ -93,94 +94,7 @@ uniforms + '\n' + [
 '}'
 ].join('\n'))
 
-const mpm = uniforms + '\n' + [
-'struct Affine { a: vec4f, b: vec4f, c: vec4f };',
-'struct Node { m: atomic<i32>, x: atomic<i32>, y: atomic<i32>, z: atomic<i32> };',
-'@group(0) @binding(0) var<storage,read> pos: array<vec4f>;',
-'@group(0) @binding(1) var<storage,read> vel: array<vec4f>;',
-'@group(0) @binding(2) var<storage,read_write> outPos: array<vec4f>;',
-'@group(0) @binding(3) var<storage,read_write> outVel: array<vec4f>;',
-'@group(0) @binding(4) var<storage,read_write> grid: array<Node>;',
-'@group(0) @binding(5) var<storage,read_write> affine: array<Affine>;',
-'@group(0) @binding(6) var<uniform> p: Params;',
-'const count = ' + N + 'u;',
-'const dx = 0.22; const fixedScale = 16384.0;',
-'const origin = vec3f(-2.84,-0.44,-1.69);',
-'const lo = vec3f(-2.4,0.0,-1.25); const hi = vec3f(2.4,2.85,1.25);',
-'const dims = vec3i(28,18,17);',
-'const gridCount= u32(dims.x*dims.y*dims.z);',
-'fn idx(c:vec3i)->u32 {return u32(c.x+dims.x*(c.y+dims.y*c.z));}',
-'fn valid(c:vec3i)->bool {return all(c>=vec3i(0))&&all(c<dims);}',
-'fn weights(f:vec3f)->array<vec3f,3>{',
-'  let a=vec3f(1.5)-f; let b=f-vec3f(1.0); let c=f-vec3f(0.5);',
-'  return array<vec3f,3>(0.5*a*a,vec3f(0.75)-b*b,0.5*c*c);',
-'}',
-'fn hit(x:vec3f,v:vec3f,radius:f32)->vec3f {',
-'  let d=x-p.ball.xyz; let lengthD=length(d);',
-'  if(lengthD>=radius){return v;}',
-'  var n=vec3f(0,1,0); if(lengthD>0.0001){n=d/lengthD;}',
-'  return v-min(0.0,dot(v-p.ballVelocity.xyz,n))*n;',
-'}',
-'@compute @workgroup_size(64) fn scatter(@builtin(global_invocation_id) gid:vec3u){',
-'  let i=gid.x; if(i>=count){return;}',
-'  let xp=(pos[i].xyz-origin)/dx; let base=vec3i(floor(xp-vec3f(0.5)));',
-'  let f=xp-vec3f(base); let w=weights(f); let a=affine[i];',
-'  let j=clamp(pos[i].w,0.60,1.18);',
-'  // Isotropic liquid stress, with no tensile pressure at a free surface.',
-'  let stress=-p.sim.x*4.0/(dx*dx)*18.0*p.sim.w*p.sim.w*min(j-1.0,0.0);',
-'  let c=mat3x3f(a.a.xyz+vec3f(stress,0,0),a.b.xyz+vec3f(0,stress,0),a.c.xyz+vec3f(0,0,stress));',
-'  for(var z=0;z<3;z++){for(var y=0;y<3;y++){for(var x=0;x<3;x++){',
-'    let off=vec3i(x,y,z); let node=base+off; if(!valid(node)){continue;}',
-'    let k=idx(node); let weight=w[x].x*w[y].y*w[z].z;',
-'    let fixedMass=i32(round(fixedScale*weight)); if(fixedMass==0){continue;}',
-'    let displacement=(vec3f(off)-f)*dx;',
-'    let momentum=vec3i(round(f32(fixedMass)*clamp(vel[i].xyz+c*displacement,vec3f(-28),vec3f(28))));',
-'    atomicAdd(&grid[k].m,fixedMass); atomicAdd(&grid[k].x,momentum.x);',
-'    atomicAdd(&grid[k].y,momentum.y); atomicAdd(&grid[k].z,momentum.z);',
-'  }}}',
-'}',
-'@compute @workgroup_size(64) fn gridStep(@builtin(global_invocation_id) gid:vec3u){',
-'  let k=gid.x; if(k>=gridCount){return;}',
-'  let mass=atomicLoad(&grid[k].m); if(mass<=0){return;}',
-'  let node=vec3i(i32(k)%dims.x,(i32(k)/dims.x)%dims.y,i32(k)/(dims.x*dims.y));',
-'  let x=origin+dx*vec3f(node);',
-'  var v=vec3f(f32(atomicLoad(&grid[k].x)),f32(atomicLoad(&grid[k].y)),f32(atomicLoad(&grid[k].z)))/f32(mass);',
-'  v.y-=9.81*p.sim.w*p.sim.w*p.sim.x; v=hit(x,v,p.ball.w+dx*0.36);',
-'  for(var a=0u;a<3u;a++){',
-'    if(x[a]<lo[a]+0.11){v[a]=max(v[a],0.0);}',
-'    if(x[a]>hi[a]-0.11){v[a]=min(v[a],0.0);}',
-'  }',
-'  let packed=vec3i(round(clamp(v,vec3f(-12),vec3f(12))*fixedScale));',
-'  atomicStore(&grid[k].x,packed.x); atomicStore(&grid[k].y,packed.y); atomicStore(&grid[k].z,packed.z);',
-'}',
-'@compute @workgroup_size(64) fn gather(@builtin(global_invocation_id) gid:vec3u){',
-'  let i=gid.x; if(i>=count){return;}',
-'  let xp=(pos[i].xyz-origin)/dx; let base=vec3i(floor(xp-vec3f(0.5)));',
-'  let f=xp-vec3f(base); let w=weights(f);',
-'  var nv=vec3f(0); var a=vec3f(0); var b=vec3f(0); var c=vec3f(0); var total=0.0;',
-'  for(var z=0;z<3;z++){for(var y=0;y<3;y++){for(var x=0;x<3;x++){',
-'    let off=vec3i(x,y,z); let node=base+off; if(!valid(node)){continue;}',
-'    let k=idx(node); if(atomicLoad(&grid[k].m)<=0){continue;}',
-'    let d=(vec3f(off)-f)*(4.0/dx); let weight=w[x].x*w[y].y*w[z].z;',
-'    let g=vec3f(f32(atomicLoad(&grid[k].x)),f32(atomicLoad(&grid[k].y)),f32(atomicLoad(&grid[k].z)))/fixedScale;',
-'    let wg=weight*g; nv+=wg; a+=wg*d.x; b+=wg*d.y; c+=wg*d.z; total+=weight;',
-'  }}}',
-'  if(total>0.001){nv/=total;}',
-'  a=clamp(a,vec3f(-32),vec3f(32)); b=clamp(b,vec3f(-32),vec3f(32)); c=clamp(c,vec3f(-32),vec3f(32));',
-'  affine[i]=Affine(vec4f(a,0),vec4f(b,0),vec4f(c,0));',
-'  let dt=p.sim.x; var q=pos[i].xyz+nv*dt; let radius=p.ball.w+0.055;',
-'  let delta=q-p.ball.xyz; let distanceBall=length(delta);',
-'  if(distanceBall<radius){',
-'    nv=hit(q,nv,radius); var n=vec3f(0,1,0); if(distanceBall>0.0001){n=delta/distanceBall;}',
-'    q=p.ball.xyz+radius*n;',
-'  }',
-'  let bounded=clamp(q,lo+vec3f(0.055),hi-vec3f(0.055));',
-'  for(var k=0u;k<3u;k++){ if(q[k]!=bounded[k]){nv[k]=0.0;} }',
-'  let j=clamp(pos[i].w*(1.0+dt*(a.x+b.y+c.z)),0.60,1.18);',
-'  outPos[i]=vec4f(bounded,j); outVel[i]=vec4f(nv,0.0);',
-'}'
-].join('\n')
-
+const mpm = makeMpmShader(uniforms,N)
 
 const render = uniforms + camera + '\n' + [
 '@group(0) @binding(0) var<storage,read> pos: array<vec4f>;',
@@ -301,7 +215,7 @@ async function start() {
     layout,entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))
   })
   const cg=[0,1].map(i=>makeGroup(cl,[positions[i],velocities[i],positions[1-i],heads,next,density,uniform,velocities[1-i]]))
-  const gridNodes=28*18*17
+  const gridNodes=MPM_GRID
   const mpmGrid=buffer(gridNodes*16,u.STORAGE | u.COPY_DST)
   const mpmAffine=buffer(N*48,u.STORAGE | u.COPY_DST)
   const ml=device.createBindGroupLayout({entries:Array.from({length:7},(_,binding)=>({

@@ -1,0 +1,95 @@
+// Run with playwright-cli on the Vite dev app: run-code --filename tests/park-pond.js
+async page => {
+  const url=page.url(), errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',msg=>{if(msg.type()==='error') errors.push(msg.text())});
+  const start=async p=>{
+    await p.goto(url);
+    await p.getByRole('button',{name:'شروع بازی',exact:true}).click();
+    await p.locator('.game-loading').waitFor({state:'detached'});
+  };
+  await start(page);
+  const result=await page.evaluate(async()=>{
+    const T=await import('/node_modules/.vite/deps/three.js');
+    const root=document.getElementById('root');
+    const fiber=root[Object.keys(root).find(k=>k.startsWith('__reactContainer'))].stateNode.current;
+    const find=f=>!f?null:f.type?.name==='App'?f:find(f.child)||find(f.sibling);
+    let hook=find(fiber).memoizedState;
+    while(hook&&!hook.memoizedState?.current?.ragdoll)hook=hook.next;
+    const lab=hook.memoizedState.current, pond=lab.city.parkPond;
+    const assert=(ok,message)=>{if(!ok)throw Error(message)};
+    cancelAnimationFrame(lab.raf);lab.raf=0;
+    assert(pond.state==='idle'&&!pond.solver,'pond allocated before the hero approached');
+    const center=pond.center.clone();
+    const body=lab.ragdoll.parts.get('pelvis').body;
+    const place=target=>{
+      const offset=target.clone().sub(body.translation());
+      for(const {body:b,previousPosition} of lab.ragdoll.parts.values()){
+        const position=new T.Vector3().copy(b.translation()).add(offset);
+        b.setTranslation(position,true); previousPosition.copy(position);
+      }
+      lab.ragdoll.supportTarget.add(offset);
+      lab.ragdoll.sync(1);
+    };
+    const stand=center.clone().add(new T.Vector3(-pond.scale.x*.66,1.25,.4));
+    place(stand);
+    lab.camera.position.copy(center).add(new T.Vector3(13,20,22));
+    lab.controls.target.copy(center);
+    lab.camera.lookAt(center);lab.camera.updateMatrixWorld();
+    lab.cameraView='city';
+    // Pin the test actor to a repeatable path, but use real Ragdoll body poses
+    // and the real render frame, including the game's pond call.
+    lab.step=()=>{};
+    lab.city.destruction.updateDebris=()=>{};
+    const frame=async()=>{
+      await new Promise(r=>requestAnimationFrame(r));
+      const t=lab.previousTime?lab.previousTime+1000/60:performance.now();
+      lab.frame(t);cancelAnimationFrame(lab.raf);lab.raf=0;
+    };
+    for(let i=0;i<250&&pond.state!=='volumetric'&&pond.state!=='fallback';i++)await frame();
+    assert(pond.state==='volumetric','no volumetric water: '+pond.state);
+    assert(!pond.fallback.visible&&pond.surface.visible,'fallback overlaps active water');
+    const snapshot=pond.texture.image.data.slice(), version=pond.texture.version;
+    assert(snapshot.length===57970&&snapshot.some(x=>x>50),'expected packed density data');
+    for(let i=0;i<44;i++){
+      const f=i/43;
+      place(stand.clone().add(new T.Vector3(pond.scale.x*f*1.36,0,0)));
+      await frame();
+    }
+    for(let i=0;i<12;i++)await frame();
+    let differences=0;
+    pond.texture.image.data.forEach((x,i)=>{if(Math.abs(snapshot[i]-x)>24)differences++});
+    assert(pond.texture.version>version&&differences>30,'moving real character did not disturb the field');
+    assert(pond.wakes.some(w=>w.w>0),'no character wake was emitted');
+    const captures=pond.texture.version-version;
+    lab.settings.playing=false;
+    lab.renderer.render(lab.scene,lab.camera);
+    const withWater=lab.renderer.domElement.toDataURL();
+    pond.surface.visible=false;
+    lab.renderer.render(lab.scene,lab.camera);
+    assert(lab.renderer.domElement.toDataURL()!==withWater,'water did not change actual rendered pixels');
+    pond.surface.visible=true;
+    lab.renderer.render(lab.scene,lab.camera);
+    window.inspectParkWater={lab,pond};
+    return {dynamic:true,differences,captures,state:pond.state,nearOnly:true};
+  });
+  const fallbackPage=await page.context().newPage();
+  await fallbackPage.addInitScript(()=>Object.defineProperty(navigator,'gpu',{get:()=>undefined,configurable:true}));
+  await start(fallbackPage);
+  const fallback=await fallbackPage.evaluate(async()=>{
+    const T=await import('/node_modules/.vite/deps/three.js');
+    const root=document.getElementById('root');
+    const fiber=root[Object.keys(root).find(k=>k.startsWith('__reactContainer'))].stateNode.current;
+    const find=f=>!f?null:f.type?.name==='App'?f:find(f.child)||find(f.sibling);
+    let hook=find(fiber).memoizedState;
+    while(hook&&!hook.memoizedState?.current?.ragdoll)hook=hook.next;
+    const lab=hook.memoizedState.current, pond=lab.city.parkPond;
+    const center=pond.center.clone().add(new T.Vector3(0,1,0));
+    lab.city.updatePond(1/60,center,center,false);
+    if(pond.state!=='fallback'||!pond.fallback.visible||pond.solver)throw Error('WebGL-only fallback unavailable');
+    return true;
+  });
+  await fallbackPage.close();
+  if(errors.length)throw Error(JSON.stringify(errors));
+  return {...result,fallback,errors};
+}

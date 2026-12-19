@@ -1,3 +1,4 @@
+import { ParkPond } from '../fluid/ParkPond'
 import { trafficRoutes, type Driver } from './Traffic'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -62,6 +63,7 @@ export class City {
   private randomState = 7319
   private shellLayouts = new Map<string, ShellCell[]>()
   private water: THREE.ShaderMaterial
+  private parkPond?: ParkPond
   private lamps = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffc569', emissiveIntensity: .35 })
   private readonly hiddenLampMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
   private streetLampPools?: { mesh: THREE.InstancedMesh; owners: Destructible[]; matrices: THREE.Matrix4[]; hidden: boolean[] }
@@ -100,7 +102,7 @@ export class City {
     this.terrain()
     this.streets()
     this.civicQuarter()
-    this.park()
+    this.park(invalidate)
     this.neighborhoods()
     this.landscaping()
     this.streetFurniture()
@@ -686,7 +688,7 @@ export class City {
     for (const z of [-64, -51, -39]) this.tree(75, z, .7)
   }
 
-  private park() {
+  private park(invalidate: () => void) {
     this.hedge(-13, -23, 39, 1.1)
     this.hedge(-13, 6.8, 39, 1.1)
     this.hedge(-34, -8, 1, 28)
@@ -720,6 +722,8 @@ export class City {
     water.rotation.x = -Math.PI / 2
     water.position.set(0, .055, -3)
     this.root.add(water)
+    this.parkPond = new ParkPond(this.root, pond.getPoints(48).map(p=>
+      new THREE.Vector2(p.x*CITY_SCALE,(-p.y-3)*CITY_SCALE)), .055*CITY_SCALE, water, invalidate)
     const points = pond.getPoints(50)
     for (let i = 0; i < points.length; i += 2) {
       const p = points[i]
@@ -1255,6 +1259,7 @@ export class City {
   }
 
   dispose() {
+    this.parkPond?.dispose()
     this.occlusion.dispose()
     this.destruction.dispose()
     this.textures.dispose()
@@ -1366,7 +1371,12 @@ export class City {
     return this.destruction.groundHeightAt(position, height)
   }
 
+  updatePond(delta: number, camera: THREE.Vector3, pelvis: THREE.Vector3Like | undefined, reduced: boolean) {
+    this.parkPond?.update(delta,camera,pelvis,reduced)
+  }
+
   setNight(night: boolean) {
+    this.parkPond?.setNight(night)
     this.water.uniforms.night.value = Number(night)
     this.lamps.emissiveIntensity = night ? 3 : .35
     this.glow.opacity = night ? .18 : 0
@@ -1374,6 +1384,7 @@ export class City {
   }
 
   resetTraffic() {
+    this.parkPond?.reset()
     this.trafficTime = 0
     for (const car of this.traffic) car.driver.reset()
     this.update(0)

@@ -10,11 +10,14 @@ fn zoom(aspect: f32)->f32 { return min(0.415,0.300*aspect); }
 `;
 
 export const fieldSize = [55,34,31];
+export const fieldOrigin = [-2.7,-0.3,-1.5];
+export const fieldSpacing = 0.1;
+export const densityRange = 12;
 const [nx, ny, nz] = fieldSize;
 const grid = /* wgsl */ `
 const cells=vec3i(${nx},${ny},${nz});
-const spacing=0.1;
-const origin=vec3f(-2.7,-0.3,-1.5);
+const spacing=${fieldSpacing};
+const origin=vec3f(${fieldOrigin.join(",")});
 const quantization=8192.0;
 `;
 
@@ -115,5 +118,21 @@ struct WaterHit { @location(0) depth: f32, @location(1) optics: vec4f };
   if(!found){return WaterHit(1.0,vec4f(0));}
   let viewN=vec3f(dot(n,right),dot(n,up),max(0.01,dot(n,front)));
   return WaterHit(0.5-dot(ray-pivot,front)/15.0-first/15.0,vec4f(normalize(viewN),path));
+}
+`;
+
+// Cross-API bridge: only a byte per density voxel, not particle or velocity buffers.
+export const packFieldBytes = grid + /* wgsl */ `
+@group(0) @binding(0) var<storage,read> mass: array<u32>;
+@group(0) @binding(1) var<storage,read_write> packed: array<u32>;
+@compute @workgroup_size(64) fn packBytes(@builtin(global_invocation_id) id: vec3u) {
+  let i=id.x;
+  if(i>=arrayLength(&packed)){return;}
+  let q=i*4u;
+  var values=vec4f(0);
+  for(var c=0u;c<4u;c++){
+    if(q+c<arrayLength(&mass)){values[c]=f32(mass[q+c])/(quantization*${densityRange}.0);}
+  }
+  packed[i]=pack4x8unorm(values);
 }
 `;
