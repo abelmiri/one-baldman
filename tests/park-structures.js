@@ -31,19 +31,16 @@ async page => {
     for (const { body } of hero.parts.values()) body.setTranslation(new T.Vector3().copy(body.translation()).add(offset), true)
     hero.supportTarget.add(offset)
     hero.onImpact = () => { throw Error('walkable pavilion emitted collision') }
-    const step = forward => {
+    const step = (forward, running = false) => {
       hero.setFlight(false, 0, 0, .09)
       hero.setFlightAim(heading, 1)
-      hero.setMovement(heading.x * forward, heading.z * forward, false, false)
+      hero.setMovement(heading.x * forward, heading.z * forward, running, false)
       hero.step(1 / 60)
       world.step()
       hero.checkForImpact()
       assert(!hero.isReleased && !hero.isAirborne, 'pavilion caused fall: ' + JSON.stringify(hero.parts.get('pelvis').body.translation()))
     }
     try {
-      // Ground direction is based on the camera heading via setMovement.
-      hero.controlFocus(new T.Vector3())
-      hero.setMovement(0, 0, false, false)
       let max = 0
       for (let i = 0; i < 250; i++) {
         step(1)
@@ -53,17 +50,32 @@ async page => {
       assert(hero.groundHeight > .99, 'hero sank through platform')
       for (let i = 0; i < 250; i++) step(-1)
       assert(hero.groundHeight < .13, 'hero did not descend')
+      for (let i = 0; i < 104; i++) step(1, true)
+      assert(hero.groundHeight > .99, 'running did not climb the pavilion')
+      for (let i = 0; i < 55; i++) step(0)
+      assert(hero.groundHeight > .99, 'standing lost pavilion support')
     } finally { hero.dispose(); world.free() }
-    const column = pavilion.colliders[3]
-    const point = new T.Vector3().copy(column.translation()).add(new T.Vector3(0,0,-.27))
-    const normal = new T.Vector3(0,0,-1)
-    destruction.queueContact(column, point, normal, 55)
-    for (let i = 0; i < 500 && (destruction.burns.length || destruction.carveJob); i++) {
-      destruction.updateBurns(1/60)
-      await new Promise(resolve => setTimeout(resolve, 5))
+    const normal = new T.Vector3(0,0,-1), direction = normal.clone().negate()
+    const cutPavilion = async tool => {
+      lab.reset()
+      lab.world.step()
+      const column = pavilion.colliders[3]
+      const origin = new T.Vector3().copy(column.translation()).addScaledVector(normal, 2)
+      const ray = new R.Ray(origin, direction)
+      const hit = column.castRayAndGetNormal(ray, 3, true)
+      assert(hit, 'pavilion column missing ray collision')
+      const point = origin.clone().addScaledVector(direction, hit.timeOfImpact)
+      if (tool === 'impact') destruction.queueContact(column, point, new T.Vector3().copy(hit.normal), 55)
+      if (tool === 'laser') destruction.ignite(column, point, direction, hit.normal)
+      if (tool === 'wind') destruction.blow(origin, direction, 4, 80)
+      for (let i = 0; i < 500 && (destruction.burns.length || destruction.carveJob); i++) {
+        destruction.updateBurns(1/60)
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert(pavilion.damaged, 'pavilion did not respond to ' + tool)
+      assert(destruction.chunks.some(c => c.owner === pavilion && c.colliders.length), 'pavilion lost physical fragments')
     }
-    assert(pavilion.damaged, 'pavilion collision did not carve structure')
-    assert(destruction.chunks.some(c => c.owner === pavilion && c.colliders.length), 'pavilion lost physical fragments')
+    for (const tool of ['impact', 'laser', 'wind']) await cutPavilion(tool)
     const props = destruction.objects.filter(o => o.kind === 'prop')
     assert(props.every(o => o.parts.length && o.colliders.length), 'unregistered fixture')
     const fountain = city.fountain
@@ -77,6 +89,6 @@ async page => {
     assert(!city.jets.visible, 'destroyed fountain still spraying')
     lab.reset()
     assert(!pavilion.damaged && pavilion.colliders.length === 13 && !lamp.damaged, 'reset failed to restore map')
-    return { passed: true, pavilion: true, fixtures: props.length }
+    return { passed: true, pavilion: true, tools: ['impact', 'laser', 'wind'], fixtures: props.length }
   })
 }

@@ -9,7 +9,7 @@ import {
   INNER_ROAD_HALF, INNER_ROAD_RADIUS, COASTAL_ROAD_HALF, COASTAL_ROAD_RADIUS, CITY_STREETS, COASTAL_CONNECTORS,
 } from './cityLayout'
 
-type Shape = 'box' | 'sphere' | 'rock' | 'cylinder' | 'cone' | 'roof' | 'dome'
+type Shape = 'bulb' | 'box' | 'sphere' | 'rock' | 'cylinder' | 'cone' | 'roof' | 'dome'
 type Instance = DestructiblePart & { surface: CitySurface | null; buildingOwner?: Destructible }
 type BuildingBounds = { origin: THREE.Vector3; inverseRotation: THREE.Quaternion; bounds: THREE.Box3 }
 type Obstacle = { center: THREE.Vector3; half: THREE.Vector3; rotation: THREE.Quaternion; inverse: THREE.Quaternion; shape: RAPIER.Shape; landing: boolean; order: number; owner?: Destructible }
@@ -46,7 +46,7 @@ export class City {
   private routePoint = new THREE.Vector3()
   private routeTangent = new THREE.Vector3()
   private geometries: Record<Shape, THREE.BufferGeometry> = {
-    box: new THREE.BoxGeometry(1, 1, 1), sphere: new THREE.SphereGeometry(1, 8, 6),
+    bulb: new THREE.SphereGeometry(1, 8, 6), box: new THREE.BoxGeometry(1, 1, 1), sphere: new THREE.SphereGeometry(1, 8, 6),
     rock: new THREE.IcosahedronGeometry(1, 1), cylinder: new THREE.CylinderGeometry(1, 1, 1, 12),
     cone: new THREE.ConeGeometry(1, 1, 8), dome: new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
     roof: this.roofGeometry(),
@@ -57,6 +57,7 @@ export class City {
   private randomState = 7319
   private shellLayouts = new Map<string, ShellCell[]>()
   private water: THREE.ShaderMaterial
+  private lamps = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffc569', emissiveIntensity: .35 })
   private readonly hiddenLampMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
   private streetLampPools?: { mesh: THREE.InstancedMesh; owners: Destructible[]; matrices: THREE.Matrix4[]; hidden: boolean[] }
   private glow = new THREE.MeshBasicMaterial({ color: '#ffc773', transparent: true, opacity: 0, depthWrite: false })
@@ -420,17 +421,23 @@ export class City {
       const px = x + (w >= d ? (i + .5) * width - w / 2 : 0)
       const pz = z + (d > w ? (i + .5) * depth - d / 2 : 0)
       this.box(C.hedge, px, .42, pz, width, .9, depth)
-      this.put('rock', C.leaf, px, .8, pz, width * .5, .48, depth * .5)
+      for (const offset of [-.25, .25]) {
+        this.put('rock', C.leaf, px + (w >= d ? offset * width : 0), .8,
+          pz + (d > w ? offset * depth : 0), w >= d ? .8 : width * .6, .48, d > w ? .8 : depth * .6)
+      }
     })
   }
 
   private flowers(x: number, z: number, length: number) {
     this.structure('prop', () => {
       this.box('#6d7b3b', x, .06, z, length, .15, .9)
-      this.obstacle(x, .2, z, length, .4, .9, true)
+      this.obstacle(x, .06, z, length, .15, .9, true)
       for (let i = 0; i < length * 3; i++) {
-        this.put('sphere', ['#df9fb5', '#f5d792', '#ede4ca'][i % 3], x - length / 2 + this.rand() * length,
-          .25 + this.rand() * .25, z + (this.rand() - .5) * .7, .17, .2, .17, 0, null, false, false)
+        const px = x - length / 2 + this.rand() * length
+        const py = .25 + this.rand() * .25
+        const pz = z + (this.rand() - .5) * .7
+        this.put('sphere', ['#df9fb5', '#f5d792', '#ede4ca'][i % 3], px, py, pz, .17, .2, .17, 0, null, false, false)
+        this.obstacle(px, py, pz, .17, .2, .17, false, 'sphere')
       }
     })
   }
@@ -825,7 +832,7 @@ export class City {
           this.put('cylinder', C.metal, 0, .12, 0, .22, .3, .22)
           this.box(C.metal, .35, 4.85, 0, .85, .1, .14)
           this.put('cone', C.metal, .7, 4.75, 0, .4, .25, .4)
-          this.put('sphere', '#ffe2a2', .7, 4.62, 0, .22, .22, .22)
+          this.put('bulb', '#ffe2a2', .7, 4.62, 0, .22, .22, .22)
           pools.push(new THREE.Matrix4().compose(new THREE.Vector3(x + .7, .09, z),
             new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2), new THREE.Vector3(2.6, 2.6, 1)))
         })))
@@ -925,9 +932,15 @@ export class City {
   private bridge() {
     const corner = SHORE_HALF - SHORE_RADIUS / 4
     this.at(corner, corner, Math.PI / 4, () => {
-      this.box('#9b9788', 0, -.6, 0, 9.4, 1.3, 42)
-      this.box(C.road, 0, .065, 0, 7, .08, 42)
-      this.obstacle(0, -.55, 0, 9.4, 1.2, 42, true)
+      this.fixture('building', () => {
+        for (let i = 0; i < 7; i++) {
+          const z = -18 + i * 6
+          this.put('box', '#9b9788', 0, -.6, z, 9.4, 1.3, 6)
+          this.put('box', C.road, 0, .065, z, 7, .08, 6, 0, 'asphalt', false, false)
+        }
+        for (const z of [-9, 9]) this.box('#9e9b8c', 0, -3, z, 8, 5, 1.6)
+        for (let z = -20; z < 21; z += 5) this.put('box', '#e7cf89', 0, .12, z, .1, .02, 2.4, 0, null, false, false)
+      })
       for (const x of [-4.25, 4.25]) {
         for (let i = 0; i < 14; i++) this.fixture('prop', () => {
           const z = -19.5 + i * 3
@@ -935,8 +948,6 @@ export class City {
           this.box('#d8cdb6', x, 1.35, z, .65, .2, .65)
         })
       }
-      for (const z of [-9, 9]) this.box('#9e9b8c', 0, -3, z, 8, 5, 1.6)
-      for (let z = -20; z < 21; z += 5) this.box('#e7cf89', 0, .12, z, .1, .02, 2.4)
       this.obstacle(0, 35, 20.5, 9, 80, .7)
     })
   }
@@ -999,7 +1010,7 @@ export class City {
             if (instance.buildingOwner) this.occlusion.register(instance.buildingOwner, instance, attribute, index)
           })
         }
-        const baseMaterial = textured ? this.textures.material : this.material
+        const baseMaterial = shape === 'bulb' ? this.lamps : textured ? this.textures.material : this.material
         const material = occluders ? this.occlusion.material(baseMaterial) : baseMaterial
         const mesh = new THREE.InstancedMesh(geometry, material, group.length)
         group.forEach((instance, i) => {
@@ -1144,6 +1155,7 @@ export class City {
 
   setNight(night: boolean) {
     this.water.uniforms.night.value = Number(night)
+    this.lamps.emissiveIntensity = night ? 3 : .35
     this.glow.opacity = night ? .18 : 0
     this.nightLights.forEach(light => { light.intensity = night ? 14 : 0 })
   }
