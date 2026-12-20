@@ -1,3 +1,4 @@
+import { acquireStackGroup, releaseStackGroup } from './StackCollisionGroups'
 import { subtractBox } from './TowerDamage'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -12,11 +13,18 @@ export function collapseGain(distance: number, speed: number) {
   return range * range * Math.min(1, speed / 3) * (0.55 + 0.45 * Math.min(1, speed / 28))
 }
 
-export type FractureSurface = (collider: RAPIER.Collider, normal: THREE.Vector3, impulsePerMass: number) => boolean
+export type FractureSurface = (
+  collider: RAPIER.Collider,
+  normal: THREE.Vector3,
+  closing: number,
+  point: THREE.Vector3,
+  body: RAPIER.RigidBody,
+) => boolean | 'support'
 export type Strike = (collider: RAPIER.Collider, point: THREE.Vector3, normal: THREE.Vector3, speed: number) => void
 type Panel = { matrix: THREE.Matrix4; mesh: THREE.InstancedMesh; index: number }
 type Section = {
   body: RAPIER.RigidBody
+  colliders: RAPIER.Collider[]
   pieces: Panel[]
   center: THREE.Vector3
   height: number
@@ -41,12 +49,15 @@ export interface MovingSurface {
 export const movingSurfaces = new WeakMap<RAPIER.Collider, MovingSurface>()
 const hidden = new THREE.Matrix4().makeScale(0, 0, 0)
 const unit = new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5))
-type Hit = { collider: RAPIER.Collider; point: THREE.Vector3; normal: THREE.Vector3; speed: number }
+type Hit = { point: THREE.Vector3; speed: number }
 
 /** Detached storeys keep their original walls and slabs until a real contact.
  * After fracture the concrete settles under gravity wherever it lands. */
 export class FallingStoreys {
   private sections: Section[] = []
+  private groups = 0
+  private intact = 0
+  private breaks = new Map<Section, Hit>()
   private cuts: { point: THREE.Vector3; radius: number; speed: number }[] = []
   private fallSpeed = FALL_RATE
   private omega = 0
@@ -95,15 +106,47 @@ export class FallingStoreys {
         .setAngvel({ x: this.toward.z * this.omega, y: 0, z: -this.toward.x * this.omega }),
     )
     this.velocity(body, lever)
+    if (!this.groups) this.groups = acquireStackGroup(this.world)
+    this.intact++
+    const section: Section = { body, colliders: [], pieces, center, height, broken: false, moving: true, courses }
+    // Merge vertically continuous wall faces only. Openings, floors and
+    // partitions keep their authored outlines and gaps.
+    const walls: { position: THREE.Vector3; half: THREE.Vector3; rotation: THREE.Quaternion }[] = []
     for (const collider of colliders) {
       const p = new THREE.Vector3().copy(collider.translation()).sub(center)
-      this.attach(
-        body,
-        new RAPIER.ColliderDesc(collider.shape).setTranslation(p.x, p.y, p.z).setRotation(collider.rotation()),
-      )
+      const rotation = new THREE.Quaternion().copy(collider.rotation())
+      const shape = collider.shape
+      if (
+        shape instanceof RAPIER.Cuboid &&
+        shape.halfExtents.y > 0.5 &&
+        Math.abs(rotation.x) + Math.abs(rotation.z) < 1e-6
+      ) {
+        const half = shape.halfExtents
+        const adjacent = walls.find(
+          w =>
+            Math.abs(w.position.x - p.x) < 0.0001 &&
+            Math.abs(w.position.z - p.z) < 0.0001 &&
+            w.half.x === half.x &&
+            w.half.z === half.z &&
+            w.rotation.equals(rotation) &&
+            Math.abs(w.position.y + w.half.y - (p.y - half.y)) < 0.0001,
+        )
+        if (adjacent) {
+          adjacent.half.y += half.y
+          adjacent.position.y += half.y
+        } else walls.push({ position: p, half: new THREE.Vector3().copy(half), rotation })
+      } else {
+        this.attach(section, new RAPIER.ColliderDesc(shape).setTranslation(p.x, p.y, p.z).setRotation(rotation))
+      }
       remove(collider)
     }
-    this.sections.push({ body, pieces, center, height, broken: false, moving: true, courses })
+    for (const { position: p, half, rotation } of walls) {
+      this.attach(
+        section,
+        RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(p.x, p.y, p.z).setRotation(rotation),
+      )
+    }
+    this.sections.push(section)
   }
 
   levelAt(listener: THREE.Vector3) {
@@ -118,11 +161,12 @@ export class FallingStoreys {
     return peak
   }
 
-  private attach(body: RAPIER.RigidBody, desc: RAPIER.ColliderDesc) {
+  private attach(section: Section, desc: RAPIER.ColliderDesc) {
     const collider = this.world.createCollider(
-      desc.setDensity(0).setCollisionGroups(0x0008ffff).setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL),
-      body,
+      desc.setDensity(0).setCollisionGroups(this.groups).setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL),
+      section.body,
     )
+    section.colliders.push(collider)
     movingSurfaces.set(collider, this)
   }
 
@@ -144,10 +188,11 @@ export class FallingStoreys {
   }
 
   contacts() {
+    if (!this.sections.length) return
     const dt = this.world.timestep
     this.fallSpeed -= this.world.gravity.y * BUILDING_GRAVITY_SCALE * dt
     this.angle += this.omega * dt
-    const breaks = new Map<Section, Hit>()
+    const breaks = this.breaks
     for (let i = this.sections.length - 1; i >= 0; i--) {
       const section = this.sections[i]
       const { body } = section
@@ -172,9 +217,10 @@ export class FallingStoreys {
         }
         continue
       }
-      for (let i = 0; i < body.numColliders(); i++) {
-        const own = body.collider(i)
+      for (const own of section.colliders) {
+        if (breaks.has(section)) break
         this.world.contactPairsWith(own, other => {
+          if (breaks.has(section)) return
           const moving = movingSurfaces.get(other)
           if (
             moving === this ||
@@ -200,12 +246,17 @@ export class FallingStoreys {
               const closing = -v.dot(normal)
               if (closing <= 0.15) continue
               const speed = Math.min(85, 20 + closing * 2)
-              if (this.ground(other)) {
-                breaks.set(section, { collider: other, point, normal, speed })
+              const surface = this.ground(other)
+                ? 'support'
+                : moving || this.canFracture(other, normal, closing, point, body)
+              // A direct landing releases this section from the hinge. Keeping
+              // it kinematic would drive it straight through the lower floors.
+              if (surface === 'support') {
+                breaks.set(section, { point, speed })
                 return
               }
               if (!moving) this.strike(other, point, normal, speed)
-              if (moving || this.canFracture(other, normal, closing)) {
+              if (surface) {
                 const radius = Math.min(4.8, 0.9 + speed * 0.09)
                 this.hit(point, radius, speed)
                 moving?.hit(point, radius, speed)
@@ -217,7 +268,10 @@ export class FallingStoreys {
       this.velocity(body, section.center.y - this.pivotY)
     }
     for (const [section, hit] of breaks) this.fracture(section, hit)
-    if (breaks.size) this.sections = this.sections.filter(s => !breaks.has(s))
+    if (breaks.size) {
+      this.sections = this.sections.filter(s => !breaks.has(s))
+      breaks.clear()
+    }
     // Edit geometry only after Rapier has released all contact manifolds.
     for (const cut of this.cuts) this.carve(cut.point, cut.radius, cut.speed)
     this.cuts.length = 0
@@ -230,15 +284,16 @@ export class FallingStoreys {
     const cut = new THREE.Box3()
     const inverse = new THREE.Matrix4().makeRotationFromQuaternion(this.orientation).invert()
     let changed = false
-    for (const { body, pieces, center, height, broken } of this.sections) {
+    for (const section of this.sections) {
+      const { body, pieces, center, height, broken, colliders } = section
       if (broken) continue
       origin.copy(point).sub(body.translation()).applyQuaternion(this.rotation.copy(body.rotation()).invert())
       if (Math.abs(origin.y) > height / 2 + radius + 6) continue
       origin.applyMatrix4(inverse)
       cut.min.copy(origin).addScalar(-radius)
       cut.max.copy(origin).addScalar(radius)
-      for (let i = body.numColliders() - 1; i >= 0; i--) {
-        const collider = body.collider(i)
+      for (let i = colliders.length - 1; i >= 0; i--) {
+        const collider = colliders[i]
         const shape = collider.shape
         if (!(shape instanceof RAPIER.Cuboid)) {
           if (
@@ -248,6 +303,7 @@ export class FallingStoreys {
               this.rotation.copy(body.rotation()).multiply(this.orientation),
             )
           ) {
+            colliders.splice(i, 1)
             this.world.removeCollider(collider, true)
             changed = true
           }
@@ -269,12 +325,13 @@ export class FallingStoreys {
         const rest = subtractBox(bounds, cut)
         if (!rest) continue
         changed = true
+        colliders.splice(i, 1)
         this.world.removeCollider(collider, true)
         for (const box of rest) {
           box.getSize(size).multiplyScalar(0.5)
           const p = box.getCenter(this.position).applyQuaternion(this.orientation)
           this.attach(
-            body,
+            section,
             RAPIER.ColliderDesc.cuboid(size.x, size.y, size.z)
               .setTranslation(p.x, p.y, p.z)
               .setRotation(this.orientation),
@@ -317,7 +374,11 @@ export class FallingStoreys {
     if (changed) this.burst(point, radius * 2, speed)
   }
 
-  private removeSection({ body, pieces }: Section) {
+  private removeSection({ body, pieces, broken }: Section) {
+    if (!broken && --this.intact === 0) {
+      releaseStackGroup(this.world, this.groups)
+      this.groups = 0
+    }
     this.world.removeRigidBody(body)
     for (const piece of pieces) {
       this.recycle(piece)
@@ -388,6 +449,7 @@ export class FallingStoreys {
           }
         this.sections.push({
           body: slab,
+          colliders: [slab.collider(0)],
           pieces: blocks,
           center: new THREE.Vector3(),
           height,

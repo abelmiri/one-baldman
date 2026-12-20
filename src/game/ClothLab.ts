@@ -211,7 +211,7 @@ export class ClothLab {
       this.onDebris,
       this.breath,
     )
-    this.heatVision = new HeatVision(this.scene)
+    this.heatVision = new HeatVision(this.scene, this.city.beamWaterContact, this.breath)
     this.impactFlash = new ImpactFlash(this.scene)
     this.windEffect = new WindEffect(this.scene)
     this.blowEffect = new BlowEffect(this.scene)
@@ -326,6 +326,8 @@ export class ClothLab {
       this.capeSurface = new CapeSurface(this.capePattern, this.touchDevice ? 3 : 4)
       this.ragdoll.appearance.addRim(this.capeSurface.material)
       this.clothMesh = new THREE.Mesh(this.capeSurface.geometry, this.capeSurface.material)
+      this.ragdoll.appearance.clothing.shade(this.capeSurface.material)
+      this.ragdoll.appearance.clothing.add(this.clothMesh)
     } else {
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute(
@@ -421,6 +423,7 @@ export class ClothLab {
   }
 
   private trafficPlayer = new THREE.Vector3()
+  private waterSurface = (point: THREE.Vector3Like) => this.city.waterSurface(point)
   private oceanSurface = (point: THREE.Vector3Like) => this.city.oceanWaterHeight(point)
   private localOceanSurface = (point: THREE.Vector3Like) => this.city.oceanSwimSurface(point)
 
@@ -442,7 +445,14 @@ export class ClothLab {
     )
     const destructiveContacts = this.recordDestructiveContact
     const wasRecovering = this.ragdoll.isRecovering
-    this.ragdoll.step(STEP, destructiveContacts, this.isDestructibleCollider, this.oceanSurface, this.localOceanSurface)
+    this.ragdoll.step(
+      STEP,
+      destructiveContacts,
+      this.isDestructibleCollider,
+      this.oceanSurface,
+      this.localOceanSurface,
+      this.waterSurface,
+    )
     if (this.impactDestructionRecovery && !this.ragdoll.isRecovering && (wasRecovering || !this.ragdoll.isReleased)) {
       this.impactDestructionRecovery = false
       this.impactDestructionUntil = this.elapsed + 6
@@ -624,14 +634,23 @@ export class ClothLab {
       this.blowEffect.update(0, false, this.breath.origin, this.breath.direction)
     }
     this.breath.update(gameDelta, !!(blowing && head))
-    if (this.settings.playing)
-      this.city.updatePond(
+    if (this.settings.playing) {
+      const splash = this.city.updatePond(
         gameDelta,
         this.camera.position,
         this.ragdoll?.parts,
         this.touchDevice || this.renderScale < 0.85,
         this.ragdoll?.isSwimming,
       )
+      this.ragdoll?.appearance.clothing.update(windTime, !!this.city.nearWater(this.focus), this.waterSurface)
+      // Foot plants already cover wading. Slow arm swings shouldn't mask them.
+      if (splash) {
+        const wading = this.ragdoll?.flightState === 'grounded' && this.wet
+        if (!wading || (splash.speed >= 1.8 && !/(Foot|Ankle|Shin)$/.test(splash.part))) {
+          this.playSplash(splash.point, splash.speed)
+        }
+      }
+    }
   }
 
   private renderScene(delta: number, windTime: number) {
@@ -684,23 +703,35 @@ export class ClothLab {
       wet = true
       if (!this.wet) speed = Math.max(speed, part.previousVelocity.length())
     }
-    const distance = this.camera.position.distanceTo(this.focus)
-    if (wet && !this.wet) this.audio.water(speed, distance)
-    this.wet = wet
+    let stepped = false
     let swinging = 0
     if (hero.flightState === 'grounded') {
       for (let i = 0; i < hero.feet.length; i++) {
         const foot = hero.feet[i]
         if (foot.swinging) swinging |= 1 << i
         if (this.swingingFeet & (1 << i) && foot.state === 'stance' && this.city.inWater(foot.position)) {
-          this.audio.water(hero.speed, distance, true, i ? 1 : -1)
+          this.audio.water(hero.speed, this.camera.position.distanceTo(foot.position), true, i ? 1 : -1)
+          stepped = true
         }
       }
     }
+    if (wet && !this.wet && !stepped) this.audio.water(speed, this.camera.position.distanceTo(this.focus))
+    this.wet = wet
     this.swingingFeet = swinging
   }
 
+  private playSplash(point: THREE.Vector3Like, speed: number) {
+    this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
+    const offset = new THREE.Vector3().subVectors(point, this.camera.position)
+    const distance = offset.length()
+    this.audio.water(speed, distance, false, offset.dot(this.cameraRight) / Math.max(distance, 1))
+  }
+
   private playImpact(point: THREE.Vector3Like, speed: number, debris = false) {
+    if (this.city.inWater(point)) {
+      if (speed >= 1.4) this.playSplash(point, speed)
+      return
+    }
     this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
     this.audio.impact(point, speed, this.camera.position, this.cameraRight, debris)
   }

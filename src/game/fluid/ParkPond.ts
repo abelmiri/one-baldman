@@ -1,3 +1,4 @@
+import { fountainShader } from './Fountain'
 import { BLOW_RANGE, type BreathField } from '../effects/BlowEffect'
 import * as THREE from 'three'
 import { GROUND_HEIGHT } from '../world/cityLayout'
@@ -53,6 +54,7 @@ type ComputeModule = {
     layout: PondLayout,
     speed: number,
     ocean: boolean,
+    surfacePressure: boolean,
   ): Promise<Solver | null>
 }
 
@@ -76,6 +78,7 @@ out vec4 outColor;
 #define gl_FragColor outColor
 const float iso = 1.70;
 ${waterWeatherShader}
+${fountainShader}
 
 float bank(vec3 p) {
   vec2 dims = vec2(textureSize(shoreline,0));
@@ -137,6 +140,10 @@ void main() {
   float windMask=smoothstep(.06,.39,bank(p))*smoothstep(.25,.75,n.y);
   vec3 wind=ambientWater((pondWorld*vec4(p,1.)).xz)*windMask;
   n=normalize(n-vec3(wind.y,0.,wind.z));
+  vec3 foam=vec3(0.);
+  #ifdef FOUNTAIN
+    foam=cascade((pondWorld*vec4(p,1.)).xz,n);
+  #endif
   vec3 v=-ray;
   float facing=clamp(dot(v,n),0.,1.);
   float fresnel=.035+.61*pow(1.-facing,5.);
@@ -148,7 +155,7 @@ void main() {
   vec3 body=mix(vec3(.031,.225,.208),vec3(.009,.098,.14),optical);
   float crest=smoothstep(.48,.85,p.y)*smoothstep(.12,.50,impactSlope);
   float churn=smoothstep(.73,1.15,p.y)*smoothstep(.30,.73,impactSlope);
-  vec3 color=(mix(body,sky,fresnel)+sun*vec3(.24,.30,.32)+crest*vec3(.065,.15,.16)+churn*vec3(.085,.115,.13)+sheen*vec3(.023,.042,.048))*mix(1.,.27,night);
+  vec3 color=(foam+mix(body,sky,fresnel)+sun*vec3(.24,.30,.32)+crest*vec3(.065,.15,.16)+churn*vec3(.085,.115,.13)+sheen*vec3(.023,.042,.048))*mix(1.,.27,night);
   vec4 clip=clipFromPond*vec4(p+vec3(0.,wind.x,0.),1.);
   gl_FragDepth=clip.z/clip.w*.5+.5;
   float alpha=(.43+.46*max(optical,fresnel))*smoothstep(.013,.082,path);
@@ -205,7 +212,7 @@ type ContactTrack = {
 const ENTRY_AXES = [-1, 0, 1] as const
 
 /** Signed distance and inward direction for both the MLS-MPM bank and the visible water. */
-function shorelineAt(x: number, z: number, outline: THREE.Vector2[]) {
+export function shorelineAt(x: number, z: number, outline: THREE.Vector2[]) {
   let inside = false,
     best = Infinity,
     qx = x,
@@ -248,6 +255,8 @@ export class ParkPond {
   private readonly spray = new Float32Array((SPLASH_CAPACITY + ENTRY_CAPACITY) * STRIDE)
   private sprayCursor = 0
   private entryCursor = 0
+  // Keep the strongest surface crossing for audio, even without GPU spray.
+  readonly splash = { point: new THREE.Vector3(), speed: 0, part: '' }
   private readonly previousA = new THREE.Vector3()
   private readonly previousB = new THREE.Vector3()
   private readonly previousPose = new THREE.Quaternion()
@@ -362,6 +371,25 @@ export class ParkPond {
     this.syncVisibility()
   }
 
+  near(point: THREE.Vector3Like) {
+    return (
+      Math.abs(point.x - this.center.x) <= this.half.x + 3 &&
+      Math.abs(point.z - this.center.z) <= this.half.y + 3 &&
+      Math.abs(point.y - this.center.y) < 6
+    )
+  }
+
+  get nominalSurface() {
+    return this.state === 'volumetric' ? this.center.y + (this.fillDepth ?? this.pondDepth) : this.fallback.position.y
+  }
+
+  contactHeight(point: THREE.Vector3Like) {
+    const x = point.x - this.center.x,
+      z = point.z - this.center.z
+    if (point.y < this.center.y - 0.2 || !this.overWater(x, z)) return undefined
+    return this.state === 'volumetric' ? this.center.y + this.surfaceY(x, z) : this.fallback.position.y
+  }
+
   // Use the nominal fill for sound so small wave crests cannot retrigger an entry.
   contains(point: THREE.Vector3Like) {
     const x = point.x - this.center.x,
@@ -390,10 +418,11 @@ export class ParkPond {
     camera: THREE.Vector3,
     parts: ReadonlyMap<string, WaterBodyPart> | undefined,
     reduced: boolean,
-    jets?: THREE.BufferAttribute,
+    jets?: THREE.Vector4[],
     breath?: BreathField,
     swimming = false,
   ) {
+    this.splash.speed = 0
     if (this.disposed) return
     const pelvis = parts?.get('pelvis')?.body.translation()
     const near =
@@ -492,7 +521,7 @@ export class ParkPond {
         track.support +=
           Math.abs(this.normal.x) * core.x + Math.abs(this.normal.y) * core.y + Math.abs(this.normal.z) * core.z
       }
-      if (previous && delta > 0 && !this.inspectParticles) this.contactSplash(track, part, delta)
+      if (previous && delta > 0 && !this.inspectParticles) this.contactSplash(track, part, delta, id)
       const sweep =
         track.synced && track.a.distanceToSquared(track.lastA) + track.b.distanceToSquared(track.lastB) <= 180
       const a0 = sweep ? track.lastA : track.a,
@@ -547,24 +576,22 @@ export class ParkPond {
     return count
   }
 
-  // Use the descending ends of the visible fountain jets as swept contacts.
-  private packJets(jets: THREE.BufferAttribute) {
+  // Sweep one water parcel per stream through the measured free surface.
+  private packJets(jets: THREE.Vector4[]) {
     const stride = this.contactStride
-    for (let i = 0; i < jets.count && this.bodyCount * stride < this.capsuleData.length; i++) {
-      const x = jets.getX(i) - this.center.x,
-        y = jets.getY(i) - this.center.y,
-        z = jets.getZ(i) - this.center.z
-      if (y > 1.15 || x * x + z * z < 6) continue
+    for (const hit of jets) {
+      if (this.bodyCount * stride >= this.capsuleData.length) break
       const at = this.bodyCount++ * stride
+      this.capsuleData.fill(0, at, at + stride)
       for (const offset of [0, 4, 8, 12]) {
-        this.capsuleData[at + offset] = x
-        this.capsuleData[at + offset + 1] = y + (offset >= 8 ? this.sampleDelta * 9 : 0)
-        this.capsuleData[at + offset + 2] = z
+        this.capsuleData[at + offset] = hit.x - this.center.x
+        this.capsuleData[at + offset + 1] = hit.y - this.center.y - 0.08 + (offset >= 8 ? this.sampleDelta * 6 : 0)
+        this.capsuleData[at + offset + 2] = hit.z - this.center.z
       }
-      this.capsuleData[at + 3] = 0.105
-      this.capsuleData[at + 27] = 0
-      this.capsuleData[at + 28] = this.capsuleData[at + 29] = 0.105
-      this.capsuleData[at + 30] = 0
+      // Pulse the solver's pressure kernel with the same phase as the spray.
+      this.capsuleData[at + 30] = 0.32 + 0.22 * Math.cos(hit.w * Math.PI * 2)
+      this.capsuleData[at + 3] = 0.14
+      this.capsuleData[at + 28] = this.capsuleData[at + 29] = 0.14
     }
   }
 
@@ -668,6 +695,7 @@ export class ParkPond {
         layout,
         this.waterSpeed,
         this.kind === 'ocean',
+        this.kind === 'ocean' || this.kind === 'fountain',
       )
       if (this.disposed) {
         engine?.dispose()
@@ -734,11 +762,13 @@ export class ParkPond {
       glslVersion: THREE.GLSL3,
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
+      defines: this.kind === 'fountain' ? { FOUNTAIN: 1 } : {},
       side: THREE.BackSide,
       transparent: true,
       depthWrite: true,
       uniforms: {
         ...waterWeatherUniforms((this.fallback.material as THREE.ShaderMaterial).uniforms),
+        ...(this.kind === 'fountain' && { hits: (this.fallback.material as THREE.ShaderMaterial).uniforms.hits }),
         density: { value: this.texture },
         shoreline: { value: this.bankTexture },
         densityOrigin: { value: new THREE.Vector3(...layout.field.origin) },
@@ -926,7 +956,7 @@ export class ParkPond {
     )
   }
 
-  private contactSplash(track: ContactTrack, part: WaterBodyPart, dt: number) {
+  private contactSplash(track: ContactTrack, part: WaterBodyPart, dt: number, id: string) {
     track.cooldown = Math.max(0, track.cooldown - dt)
     if (track.cooldown > 0) return
     const { a, b, pose } = track,
@@ -990,6 +1020,11 @@ export class ParkPond {
     }
     if (!Number.isFinite(first)) return
     const { x, y: height, z } = this.entry
+    if (fall / dt > this.splash.speed) {
+      this.splash.speed = fall / dt
+      this.splash.part = id
+      this.splash.point.copy(this.entry).applyMatrix4(this.transform)
+    }
     track.cooldown = 0.12
     if (!this.points) this.makePoints(SPLASH_CAPACITY + ENTRY_CAPACITY)
     const power = Math.min(1, Math.sqrt(fall / dt / 18))

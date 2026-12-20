@@ -132,6 +132,7 @@ export async function createPond(
   layout,
   speed = POND_SPEED,
   ocean = false,
+  surfacePressure = ocean,
 ) {
   const BYTES = layout.field.size.reduce((a, b) => a * b, 1)
   const PADDED_BYTES = Math.ceil(BYTES / 4) * 4
@@ -199,7 +200,10 @@ export async function createPond(
     device.queue.writeBuffer(bankBuffer, 0, bank)
     const mpm = device.createShaderModule({ label: 'Park pond MLS-MPM', code: makeMpmShader(PARAMS, count, layout) })
     const field = device.createShaderModule({ label: 'Park pond density', code: makeFieldShader(layout.field) })
-    const surface = device.createShaderModule({ label: 'Free surface waves', code: makeSurfaceShader(layout, ocean) })
+    const surface = device.createShaderModule({
+      label: 'Free surface waves',
+      code: makeSurfaceShader(layout, surfacePressure),
+    })
     const bytes = device.createShaderModule({
       label: 'Park pond density bridge',
       code: makeFieldPackShader(layout, ocean),
@@ -248,7 +252,7 @@ export async function createPond(
         waves[1 - i],
         bankBuffer,
         uniform,
-        ...(ocean ? [bodyBuffer] : []),
+        ...(surfacePressure ? [bodyBuffer] : []),
       ]),
     )
     const packGroups = waves.map(w => group(pack.getBindGroupLayout(0), [densityGrid, packed, w]))

@@ -4,12 +4,19 @@ type Loop = { gain: GainNode; filter: BiquadFilterNode; tone: OscillatorNode }
 type Voice = { sources: AudioScheduledSourceNode[]; nodes: AudioNode[] }
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value))
 
-/** Procedural effects: no downloads, and no audio context before a user gesture. */
+// Three two-second recordings, bundled for offline use. See public/water-audio-credits.txt.
+const waterUrl = new URL('./water.wav', import.meta.url)
+const stepOffsets = [0.06, 0.62, 1.15, 2.04, 2.69, 3.01, 4.08, 4.77]
+
+/** No audio context before a user gesture. */
 export class GameAudio {
   private context?: AudioContext
   private master?: GainNode
   private compressor?: DynamicsCompressorNode
   private noise?: AudioBuffer
+  private waterBuffer?: AudioBuffer
+  private lastStepIndex = -1
+  private lastSplashIndex = -1
   private laser?: Loop
   private flight?: Loop
   private collapse?: Loop
@@ -44,6 +51,13 @@ export class GameAudio {
         this.noise = context.createBuffer(1, context.sampleRate * 2, context.sampleRate)
         const samples = this.noise.getChannelData(0)
         for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+        void fetch(waterUrl)
+          .then(response => response.arrayBuffer())
+          .then(data => context.decodeAudioData(data))
+          .then(buffer => {
+            if (this.context === context) this.waterBuffer = buffer
+          })
+          .catch(() => {}) // A missing recording must not interrupt other effects.
         this.laser = this.createLoop('sawtooth', 110, 'bandpass', 1500, 0.055)
         this.flight = this.createLoop('sine', 42, 'lowpass', 400, 0.1)
         this.collapse = this.createLoop('triangle', 38, 'lowpass', 220, 0.045)
@@ -110,7 +124,6 @@ export class GameAudio {
     this.flight.tone.frequency.setTargetAtTime(42 + travel * 50, now, 0.15)
   }
 
-  /** A broad entry splash or a short slosh with a rising bubble at foot plant. */
   water(speed: number, distance: number, step = false, side = 0) {
     const context = this.context
     if (
@@ -122,56 +135,44 @@ export class GameAudio {
       distance > 85
     )
       return
+    if (!this.waterBuffer) return
     const now = context.currentTime
-    if (now - this.lastSplash < 0.22 || (step && now - this.lastWade < 0.11)) return
-    if (step) this.lastWade = now
-    else this.lastSplash = now
-    const power = clamp(speed / (step ? 7 : 19))
-    const duration = step ? 0.23 + power * 0.09 : 0.47 + power * 0.49
-    const level = (step ? 0.17 + 0.13 * power : 0.38 + 0.54 * power) / (1 + distance / 19)
-    const output = context.createGain()
-    output.gain.setValueAtTime(0, now)
-    output.gain.linearRampToValueAtTime(level, now + 0.009)
-    output.gain.exponentialRampToValueAtTime(level * 0.45, now + duration * 0.32)
-    output.gain.exponentialRampToValueAtTime(0.0001, now + duration)
-    const pan = context.createStereoPanner()
-    pan.pan.value = side * 0.18
-    output.connect(pan).connect(this.master!)
-
-    const spray = context.createBufferSource()
-    spray.buffer = this.noise!
-    spray.playbackRate.value = 0.86 + Math.random() * 0.24
-    const filter = context.createBiquadFilter()
-    filter.type = 'bandpass'
-    filter.Q.value = 0.54
-    filter.frequency.setValueAtTime(step ? 780 : 420, now)
-    filter.frequency.exponentialRampToValueAtTime(2300 + 2600 * power, now + duration * 0.19)
-    filter.frequency.exponentialRampToValueAtTime(690, now + duration)
-    spray.connect(filter).connect(output)
-    const voice: Voice = { sources: [spray], nodes: [spray, filter, output, pan] }
-    for (let i = 0; i < (step ? 2 : 5); i++) {
-      const bubble = context.createOscillator(),
-        envelope = context.createGain()
-      const start = now + duration * (0.09 + i * 0.11 + Math.random() * 0.06)
-      const pitch = (step ? 340 : 155) * (1 + Math.random() * 1.7)
-      bubble.frequency.setValueAtTime(pitch, start)
-      bubble.frequency.exponentialRampToValueAtTime(pitch * 1.8, start + 0.064)
-      envelope.gain.setValueAtTime(0, start)
-      envelope.gain.linearRampToValueAtTime(0.15, start + 0.005)
-      envelope.gain.exponentialRampToValueAtTime(0.0001, start + 0.069)
-      bubble.connect(envelope).connect(output)
-      bubble.start(start)
-      bubble.stop(start + 0.07)
-      voice.nodes.push(bubble, envelope)
-      voice.sources.push(bubble)
+    if (step ? now - this.lastWade < 0.09 : now - this.lastSplash < 0.28) return
+    const power = clamp(speed / (step ? 4 : 19))
+    const count = step ? stepOffsets.length : 3
+    const last = step ? this.lastStepIndex : this.lastSplashIndex
+    const choices = last < 0 ? count : count - 1
+    const index = (last + 1 + Math.floor(Math.random() * choices)) % count
+    if (step) {
+      this.lastWade = now
+      this.lastStepIndex = index
+    } else {
+      this.lastSplash = now
+      this.lastSplashIndex = index
     }
+    const source = context.createBufferSource()
+    source.buffer = this.waterBuffer
+    const rate = (step ? 1.06 + 0.12 * power : 1.04 - 0.22 * power) + Math.random() * 0.09
+    source.playbackRate.value = rate
+    const duration = (step ? 0.49 : 0.84 + power * 0.96) / rate
+    const level = (step ? 0.56 + 0.27 * power : 0.8 + 0.58 * power) / (1 + distance / 19)
+    const output = context.createGain()
+    // Fade into the moving water and let the tail overlap the next footfall.
+    output.gain.setValueAtTime(0, now)
+    output.gain.linearRampToValueAtTime(level, now + (step ? 0.032 : 0.045))
+    output.gain.setValueAtTime(level, now + duration * (step ? 0.26 : 0.42))
+    output.gain.linearRampToValueAtTime(0, now + duration)
+    const pan = context.createStereoPanner()
+    pan.pan.value = side * (step ? 0.18 : 0.85)
+    source.connect(output).connect(pan).connect(this.master!)
+    const voice: Voice = { sources: [source], nodes: [source, output, pan] }
     this.voices.add(voice)
-    spray.onended = () => {
+    source.onended = () => {
       voice.nodes.forEach(node => node.disconnect())
       this.voices.delete(voice)
     }
-    spray.start(now, Math.random() * 0.65)
-    spray.stop(now + duration)
+    source.start(now, step ? stepOffsets[index] : index * 2)
+    source.stop(now + duration)
   }
 
   /** Relative speed selects a soft landing thud or a heavy crash with debris. */
@@ -265,6 +266,7 @@ export class GameAudio {
     this.context = undefined
     this.master = undefined
     this.compressor = undefined
+    this.waterBuffer = undefined
     this.noise = undefined
     this.laser = this.flight = this.collapse = undefined
   }

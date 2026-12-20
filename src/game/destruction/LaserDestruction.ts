@@ -1,3 +1,4 @@
+import { VegetationSpread } from './VegetationSpread'
 import {
   FLIGHT_RADIUS,
   heatBridgeReach,
@@ -168,6 +169,7 @@ export class LaserDestruction {
   private impactPatches = new Map<Destructible, RubbleHit[]>()
   private originalTreeColors = new Map<DestructiblePart, THREE.Color>()
   private fire: FireEffects
+  private spread: VegetationSpread
   private piles: RubblePiles
   private chips: FractureChips
   private vegetation: THREE.Box3[] = []
@@ -202,8 +204,10 @@ export class LaserDestruction {
       width?: number,
       recoil?: boolean,
     ) => void = () => {},
+    private fireBlocked: (point: THREE.Vector3) => boolean = () => false,
   ) {
     this.fire = new FireEffects(root)
+    this.spread = new VegetationSpread(root, this.fire, (tree, point) => this.igniteTree(tree, point), fireBlocked)
     this.piles = new RubblePiles(root)
     this.chips = new FractureChips(root)
     this.burnMarks = new LaserBurnMarks(MAX_BURNS, BUILDING_LASER_RADIUS, MELT_TIME)
@@ -617,6 +621,7 @@ export class LaserDestruction {
   }
 
   updateBurns(dt: number) {
+    this.spread.update(dt)
     this.fire.update(dt)
     this.chips.update(dt)
     if (this.burns.length === 0) {
@@ -658,7 +663,7 @@ export class LaserDestruction {
   }
 
   private igniteTree(owner: Destructible, point: THREE.Vector3) {
-    if (this.fire.isBurning(owner)) return
+    if (this.fire.isBurning(owner) || this.originalTreeColors.has(owner.parts[0])) return
     const charcoal = new THREE.Color('#241b16')
     for (const part of owner.parts) {
       if (this.originalTreeColors.has(part)) continue
@@ -700,14 +705,17 @@ export class LaserDestruction {
           sample(chunk.mesh.geometry, chunk.mesh.matrixWorld)
         }
     this.fire.ignite(point, 1.8, false, anchors, owner)
+    this.spread.treeLit(owner)
   }
 
-  registerVegetation(bounds: THREE.Box3) {
+  registerVegetation(bounds: THREE.Box3, lawn = true) {
+    if (lawn) this.spread.addLawn(bounds)
     this.vegetation.push(bounds.clone().expandByScalar(0.4))
   }
 
   private igniteVegetation(point: THREE.Vector3) {
-    if (this.vegetation.some(bounds => bounds.containsPoint(point))) this.fire.ignite(point, 1.2)
+    if (this.fireBlocked(point) || this.spread.ignite(point)) return
+    if (this.vegetation.some(bounds => bounds.containsPoint(point))) this.fire.igniteGround(point)
   }
 
   /** Clip embedded stones at grade so newly spawned bodies start above ground. */
@@ -1235,6 +1243,7 @@ export class LaserDestruction {
   }
 
   register(owner: Destructible, collider: RAPIER.Collider) {
+    if (owner.kind === 'tree') this.spread.addTree(owner)
     owner.colliders.push(collider)
     this.targets.set(collider.handle, owner)
   }
@@ -1405,6 +1414,7 @@ export class LaserDestruction {
     this.archiveIndex = 0
     this.endFlightPath()
     this.fire.reset()
+    this.spread.reset()
     this.chips.clear()
     this.clearCarving()
     for (const chunk of this.chunks) {
@@ -1926,6 +1936,7 @@ export class LaserDestruction {
     this.archive.dispose()
     this.panel.dispose()
     this.fire.dispose()
+    this.spread.dispose()
     this.chips.dispose()
     this.originalTreeColors.clear()
     this.endFlightPath()

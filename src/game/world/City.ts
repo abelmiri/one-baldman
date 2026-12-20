@@ -1,3 +1,4 @@
+import { fountain, type FountainSpray } from '../fluid/Fountain'
 import { makeWaterMaterial } from '../fluid/OceanSurface'
 import { WaterWeather } from '../fluid/WaterWeather'
 import { BreathField } from '../effects/BlowEffect'
@@ -74,6 +75,7 @@ const C = {
 export class City {
   readonly root = new THREE.Group()
   readonly destruction: LaserDestruction
+  private fireBreaks: THREE.Box3[] = []
   private vegetationSurfaces: THREE.Mesh[] = []
   private structureOwner?: Destructible
   private fixtureOwner?: Destructible
@@ -123,7 +125,7 @@ export class City {
   }
   private glow = new THREE.MeshBasicMaterial({ color: '#ffc773', transparent: true, opacity: 0, depthWrite: false })
   private nightLights: THREE.PointLight[] = []
-  private jets: THREE.Points
+  private jets: FountainSpray
   private traffic: { mesh: THREE.Group; driver: Driver; owner: Destructible; body?: RAPIER.RigidBody }[] = []
   private route: THREE.CurvePath<THREE.Vector3>
 
@@ -140,7 +142,15 @@ export class City {
     ) => void,
     private breath = new BreathField(),
   ) {
-    this.destruction = new LaserDestruction(this.root, dust)
+    const waterPoint = new THREE.Vector3()
+    this.destruction = new LaserDestruction(
+      this.root,
+      dust,
+      point =>
+        this.beamWaterContact(point, point, waterPoint) ||
+        this.fireBreaks.some(bounds => bounds.containsPoint(point)) ||
+        !!this.buildingAt(point),
+    )
     this.textures = new CityTextures(anisotropy, invalidate)
     this.root.name = 'Reference city'
     this.transform.makeScale(CITY_SCALE, CITY_SCALE, CITY_SCALE)
@@ -169,13 +179,7 @@ export class City {
       this.destruction.registerVegetation(new THREE.Box3().setFromObject(mesh))
     this.flush()
     this.createTraffic()
-    const drops = new Float32Array(120 * 3)
-    const dropPositions = new THREE.BufferAttribute(drops, 3).setUsage(THREE.DynamicDrawUsage)
-    this.jets = new THREE.Points(
-      new THREE.BufferGeometry().setAttribute('position', dropPositions),
-      new THREE.PointsMaterial({ color: '#b8eff0', size: 0.13, transparent: true, opacity: 0.8 }),
-    )
-    this.jets.frustumCulled = false
+    this.jets = this.cityWater.jets
     this.root.add(this.jets)
     // The city is static; only car roots and fountain vertices change at runtime.
     this.root.traverse(object => {
@@ -245,7 +249,14 @@ export class City {
     this.batches.get(shape)!.push(instance)
     if (this.structureOwner?.kind !== 'tree' && [C.grass, C.lawn, C.hedge, C.leaf, C.lime, '#6d7b3b'].includes(color)) {
       instance.geometry.computeBoundingBox()
-      this.destruction.registerVegetation(instance.geometry.boundingBox!.clone().applyMatrix4(matrix))
+      this.destruction.registerVegetation(instance.geometry.boundingBox!.clone().applyMatrix4(matrix), false)
+    } else if (shape === 'box' && (color === C.road || color === C.path)) {
+      instance.geometry.computeBoundingBox()
+      const bounds = instance.geometry.boundingBox!.clone().applyMatrix4(matrix)
+      if (bounds.min.y <= GROUND_HEIGHT) {
+        bounds.expandByVector(new THREE.Vector3(0, 0.3, 0))
+        this.fireBreaks.push(bounds)
+      }
     }
     // Ground paths stay in the static city even when the structure above is cut.
     if (
@@ -529,10 +540,12 @@ export class City {
           this.tree(inland.x, inland.z, 0.65 + this.rand() * 0.3)
       }
     }
-    // Low invisible coast guard follows the actual shoreline instead of an infinite floor.
+    // Put the inner face six world metres offshore, including around the rounded corners.
+    const offset = 6 / CITY_SCALE + 0.35
+    const guard = this.roundedRoute(ISLAND_HALF + offset, ISLAND_RADIUS + offset)
     for (let i = 0; i < 96; i++) {
-      const a = coast.getPointAt(i / 96),
-        b = coast.getPointAt((i + 1) / 96)
+      const a = guard.getPointAt(i / 96),
+        b = guard.getPointAt((i + 1) / 96)
       const midX = (a.x + b.x) / 2,
         midZ = (a.z + b.z) / 2
       const bridgeDistance = Math.abs(midX - midZ) / Math.SQRT2
@@ -943,7 +956,7 @@ export class City {
     )
     // The wide roof and rotunda load the narrow perimeter walls together.
     hall.supportLength = CIVIC_SUPPORT_LENGTH
-    // Symmetrical civic garden and fountain, in the same position as the reference.
+    // Symmetrical civic garden.
     for (const dx of [-17, 29]) {
       this.hedge(dx, -40, 17, 1.3)
       this.tree(dx - 4, -46, 1, true)
@@ -951,15 +964,28 @@ export class City {
       this.flowers(dx, -43, 8)
       for (const offset of [-5, 0, 5]) this.bench(dx + offset, -38.7)
     }
-    this.fountain = this.fixture('prop', () => {
-      this.put('cylinder', C.trim, 6, 0.2, -41.5, 3, 0.6, 3)
-      this.cityWater.add(
-        'fountain',
-        this.put('cylinder', '#279ca8', 6, 0.54, -41.5, 2.65, 0.08, 2.65, 0, null, false, false),
-      )
-      this.put('cylinder', C.trim, 6, 1.1, -41.5, 0.45, 1.3, 0.45)
-      this.put('cylinder', '#83d0cf', 6, 1.85, -41.5, 1.05, 0.15, 1.05)
-    })
+    // The bottom step ends at -42.29 and the sidewalk starts at -37.
+    this.box(C.path, fountain.x, 0.02, -39.25, 8, 0.1, 4.5)
+    this.fountain = this.fixture('prop', () =>
+      this.at(fountain.x, fountain.z, 0, () => {
+        this.put('cylinder', '#c4b389', 0, 0.11, 0, 1.94, 0.22, 1.94)
+        this.put('cylinder', C.trim, 0, 0.3, 0, 1.85, 0.16, 1.85)
+        // Match the twelve flat sides of the stone base and retain the water below the coping.
+        for (let i = 0; i < 12; i++) {
+          const angle = ((i + 0.5) * Math.PI) / 6
+          this.at(0, 0, angle, () => this.put('box', C.trim, 0, 0.47, 1.69, 0.97, 0.18, 0.24))
+        }
+        this.cityWater.add(
+          'fountain',
+          this.put('cylinder', '#176477', 0, 0.39, 0, 1.62, 0.02, 1.62, 0, null, false, false),
+        )
+        this.put('cylinder', C.trim, 0, 0.51, 0, 0.46, 0.26, 0.46)
+        this.put('cylinder', '#d2bd91', 0, 0.89, 0, 0.23, 0.54, 0.23)
+        this.put('cylinder', C.trim, 0, 1.18, 0, 0.44, 0.12, 0.44)
+        this.put('cylinder', C.trim, 0, 1.29, 0, fountain.lip, 0.1, fountain.lip)
+        this.put('cylinder', '#59bcc9', 0, fountain.top - 0.02, 0, fountain.lip, 0.04, fountain.lip)
+      }),
+    )
     // Parking lot and its small service building.
     this.box(C.road, 64, 0.035, -56, 23, 0.08, 34)
     this.building(65, -69, 9, 5, 1, '#b99e80')
@@ -1225,7 +1251,7 @@ export class City {
     }
     for (const [x, z] of [
       [1, -2],
-      [6, -41.5],
+      [fountain.x, fountain.z],
       [44, 3],
     ]) {
       const light = new THREE.PointLight('#ffc271', 0, 16, 1.6)
@@ -1881,6 +1907,17 @@ export class City {
     return this.cityWater.swimSurface(point)
   }
 
+  beamWaterContact = (start: THREE.Vector3, end: THREE.Vector3, out: THREE.Vector3) =>
+    this.cityWater.beamContact(start, end, out, this.parkPond)
+
+  waterSurface(point: THREE.Vector3Like) {
+    return this.cityWater.contactHeight(point) ?? this.parkPond?.contactHeight(point)
+  }
+
+  nearWater(point: THREE.Vector3Like) {
+    return this.cityWater.near(point) || this.parkPond?.near(point)
+  }
+
   inWater(point: THREE.Vector3Like) {
     return this.cityWater.contains(point) || !!this.parkPond?.contains(point)
   }
@@ -1893,15 +1930,8 @@ export class City {
     swimming = false,
   ) {
     this.parkPond?.update(delta, camera, parts, reduced, undefined, this.breath)
-    this.cityWater.update(
-      delta,
-      camera,
-      parts,
-      reduced,
-      this.jets.geometry.getAttribute('position') as THREE.BufferAttribute,
-      this.breath,
-      swimming,
-    )
+    const splash = this.cityWater.update(delta, camera, parts, reduced, this.breath, swimming)
+    return this.parkPond?.splash.speed ? this.parkPond.splash : splash
   }
 
   setWaterWeather(time: number, wind: number, direction: number, focus: THREE.Vector3Like) {
@@ -1967,19 +1997,7 @@ export class City {
     }
     if (this.jets) {
       this.jets.visible = !this.fountain?.damaged
-      if (!this.jets.visible) return
-      const positions = this.jets.geometry.getAttribute('position') as THREE.BufferAttribute
-      for (let i = 0; i < positions.count; i++) {
-        const t = (time * 0.7 + i / positions.count) % 1,
-          a = i * 2.39996
-        positions.setXYZ(
-          i,
-          (6 + Math.cos(a) * t * 1.3) * CITY_SCALE,
-          (0.7 + Math.sin(t * Math.PI) * 2.6) * CITY_SCALE,
-          (-41.5 + Math.sin(a) * t * 1.3) * CITY_SCALE,
-        )
-      }
-      positions.needsUpdate = true
+      this.jets.update(time, this.cityWater.fountainHeight)
     }
   }
 }

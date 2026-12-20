@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
+import type { BreathField } from './BlowEffect'
+import { LaserSteam, type WaterContact } from './LaserSteam'
 import { eyeOrigin } from '../hero/Portrait'
 import type { LaserDestruction } from '../destruction/LaserDestruction'
 
@@ -36,7 +38,16 @@ export class HeatVision {
   private trail: (BeamImpact | undefined)[] = [undefined, undefined]
   private firstImpacts: (BeamImpact | undefined)[] = [undefined, undefined]
 
-  constructor(scene: THREE.Scene) {
+  private steam?: LaserSteam
+
+  private waterPoint = new THREE.Vector3()
+
+  constructor(
+    scene: THREE.Scene,
+    private waterContact?: WaterContact,
+    breath?: BreathField,
+  ) {
+    if (waterContact) this.steam = new LaserSteam(scene, waterContact, breath)
     this.group.name = 'heat-vision'
     this.group.visible = false
     const glow = new THREE.MeshBasicMaterial({
@@ -88,6 +99,18 @@ export class HeatVision {
   }
 
   update(
+    dt: number,
+    active: boolean,
+    head: THREE.Object3D | undefined,
+    camera: THREE.Camera,
+    world: RAPIER.World | null,
+    destruction?: LaserDestruction,
+  ) {
+    this.updateBeams(dt, active, head, camera, world, destruction)
+    this.steam?.update(dt, camera, this.eyes, this.impacts, this.group.visible)
+  }
+
+  private updateBeams(
     dt: number,
     active: boolean,
     head: THREE.Object3D | undefined,
@@ -164,12 +187,16 @@ export class HeatVision {
       )
       const length = Math.min(hit?.timeOfImpact ?? reach, reach)
       const impact = this.impacts[i]
-      impact.visible = !!hit
       impact.position.copy(this.eyePosition).addScaledVector(this.direction, length)
+      const wet = hit && this.submerged(impact.position)
+      impact.visible = !!hit && !wet
       impact.scale.setScalar(0.11 + Math.sin(this.time * 47 + i) * 0.025)
       this.positionBeam(i, head)
-      if (!hit) this.trail[i] = undefined
-      if (hit && !first) {
+      if (!hit || wet) {
+        this.trail[i] = undefined
+        continue
+      }
+      if (!first) {
         const contact = {
           collider: hit.collider,
           point: impact.position.clone(),
@@ -194,6 +221,7 @@ export class HeatVision {
           if (distance <= 16 * MARK_SPACING) {
             for (let step = MARK_SPACING; step <= distance; step += MARK_SPACING) {
               const point = last.point.clone().lerp(contact.point, step / distance)
+              if (this.submerged(point)) continue
               const direction = point.clone().sub(this.eyePosition)
               const reach = direction.length()
               this.ray.dir = direction.normalize()
@@ -226,6 +254,11 @@ export class HeatVision {
     this.light.intensity = 2.4 + Math.sin(this.time * 41) * 0.5
   }
 
+  // A beam can leave the water and hit a dry object. Test only the impact itself.
+  private submerged(point: THREE.Vector3) {
+    return this.waterContact?.(point, point, this.waterPoint)
+  }
+
   private positionBeam(i: number, head: THREE.Object3D) {
     const eye = this.eyes[i].position
     head.localToWorld(eye.set(i === 0 ? -eyeOrigin.x : eyeOrigin.x, eyeOrigin.y, eyeOrigin.z))
@@ -248,6 +281,7 @@ export class HeatVision {
     })
     geometries.forEach(geometry => geometry.dispose())
     materials.forEach(material => material.dispose())
+    this.steam?.dispose()
     this.light.dispose()
   }
 }

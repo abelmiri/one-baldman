@@ -79,13 +79,23 @@ async page => {
       await wait(55)
       const wade = rms()
       assert(wade > 0.001 && audio.voices.size === 1, 'Wet step missing')
-      await wait(350)
+      await wait(500)
       foot.position.set(0, 0, 0)
       foot.state = 'swing'
       lab.waterSounds(hero)
       foot.state = 'stance'
       lab.waterSounds(hero)
       assert(!audio.voices.size, 'Dry foot played water sound')
+      lab.camera.position.copy(contact).y += 4
+      lab.playImpact(contact, 21, true)
+      lab.playImpact(contact, 21)
+      await wait(55)
+      const splash = rms()
+      assert(splash > 0.001 && audio.voices.size === 1, 'Wet impacts missing or duplicated')
+      assert(Number.isFinite(audio.lastSplash), 'Expected water')
+      assert(audio.lastDebris === -Infinity && audio.lastImpact === -Infinity, 'Wet impact played a dry crash')
+      audio.stop()
+      audio.update(true, false, false, false, 0)
       audio.impact(point, 30, point, right)
       audio.impact(point, 4, point, right, true)
       await wait(40)
@@ -115,6 +125,7 @@ async page => {
       return {
         entry,
         wade,
+        splash,
         near,
         far,
         laser,

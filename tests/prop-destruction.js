@@ -72,6 +72,11 @@ async page => {
         system.fire.fires.some(fire => fire.point.x === 55),
         'ground vegetation not burning',
       )
+      const patch = system.fire.fires.find(fire => fire.point.x === 55)
+      assert(patch.size > 1.2 && patch.flames > 24, 'ground flames did not grow')
+      const beforeSweep = system.fire.fires.length
+      for (const x of [55.1, 55.5, 56.8]) system.ignite(ground, new T.Vector3(x, 0.1, 0), direction, normal)
+      assert(system.fire.fires.length === beforeSweep + 1, 'ground sweep should add one nearby fire')
       const count = system.fire.fires.length
       for (let i = 0; i < 100; i++) system.ignite(tree.collider, tree.point, direction, normal)
       assert(system.fire.fires.length === count, 'laser created unbounded duplicate fires')

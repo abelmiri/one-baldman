@@ -1054,6 +1054,7 @@ export class Ragdoll {
     contactFilter?: (collider: RAPIER.Collider) => boolean,
     ocean?: OceanSurface,
     localWater?: OceanSurface,
+    waterSurface?: OceanSurface,
   ) {
     this.poseDt = dt
     this.poseResponse = this.falling
@@ -1117,9 +1118,13 @@ export class Ragdoll {
       this.heading += rotation
       this.turnRate = THREE.MathUtils.damp(this.turnRate, rotation / dt, 8, dt)
     } else this.turnRate = THREE.MathUtils.damp(this.turnRate, 0, 8, dt)
-    const speed = this.running ? RUN_SPEED : 2.4
+    const surface = waterSurface?.(pelvisPosition)
+    const depth = surface === undefined ? 0 : surface - this.groundHeight
+    const gait = this.animation.gait
+    gait.wading = THREE.MathUtils.damp(gait.wading, THREE.MathUtils.smoothstep(depth, 0.02, 1), 9, dt)
+    const speed = THREE.MathUtils.lerp(this.running ? RUN_SPEED : 2.4, this.running ? 1.75 : 1.12, gait.wading)
     this.position.copy(this.direction).multiplyScalar(hasDirection ? speed : 0)
-    this.moveVelocity.lerp(this.position, 1 - Math.exp(-8 * dt))
+    this.moveVelocity.lerp(this.position, 1 - Math.exp(-(8 + 4 * gait.wading) * dt))
     const pelvis = this.parts.get('pelvis')!.body
     // Measure the movement Rapier actually completed on the preceding tick.
     // Platform translation belongs to the support, so riding it doesn't start a gait.
@@ -1603,6 +1608,7 @@ export class Ragdoll {
     contactFilter?: (collider: RAPIER.Collider) => boolean,
     ocean?: OceanSurface,
     localWater?: OceanSurface,
+    waterSurface?: OceanSurface,
   ) {
     this.appearance.animateFace(dt, this.animation.blowWeight)
     this.breakingFlight = false
@@ -1612,7 +1618,7 @@ export class Ragdoll {
       previousRotation.copy(body.rotation())
       previousVelocity.copy(body.linvel())
     })
-    this.updatePose(dt, contactFilter, ocean, localWater)
+    this.updatePose(dt, contactFilter, ocean, localWater, waterSurface)
     if (this.standing) {
       this.animateBodies()
       this.sweepForFlightDestruction(dt)

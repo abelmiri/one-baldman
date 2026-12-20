@@ -73,6 +73,7 @@ class Foot {
 }
 
 export class FootPlanner {
+  wading = 0
   readonly feet = [new Foot(), new Foot()] as const
   private lastStep = -1
   private candidate = new THREE.Vector3()
@@ -92,6 +93,7 @@ export class FootPlanner {
   }
 
   reset() {
+    this.wading = 0
     this.lastStep = -1
     for (const foot of this.feet) {
       foot.state = 'airborne'
@@ -278,6 +280,7 @@ export class FootPlanner {
         const walkLift = smoothstep(t, 0, 0.37) * (1 - smoothstep(t, 0.37, 1))
         const runLift = smoothstep(t, 0, 0.39) * (1 - smoothstep(t, 0.39, 1))
         foot.position.y += lerp(walkLift * lerp(0.215, 0.16, lateral) * lerp(0.7, 1, weight), runLift * 0.47, run)
+        foot.position.y += walkLift * this.wading * 0.115 * weight
         const toeOff = lerp(0.4, 0.72, run) * footRoll * weight
         foot.pitch = lerp(lerp(foot.liftPitch, toeOff, smoothstep(t, 0, 0.24)), heelStrike, smoothstep(t, 0.24, 0.92))
         if (t === 1) {

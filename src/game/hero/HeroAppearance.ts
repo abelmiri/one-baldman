@@ -1,3 +1,4 @@
+import { WetClothing } from './WetClothing'
 import { armScale, legScale } from './Proportions'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
@@ -690,8 +691,16 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     }
   }
   for (const material of [blue, skin, boots.material, red, capeRed]) addRim(material)
+  const clothing = new WetClothing()
+  const fabrics = [blue, boots.material, red, capeRed]
+  for (const fabric of fabrics) clothing.shade(fabric)
+  for (const part of parts.values())
+    part.mesh.traverse(item => {
+      if (item instanceof THREE.Mesh && fabrics.includes(item.material)) clothing.add(item)
+    })
   animateFace(0, 0)
   return {
+    clothing,
     protection,
     addRim,
     animateFace,
@@ -709,6 +718,12 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
             materials.add(item.material)
         })
         materials.forEach(addRim)
+        damaged.traverse(item => {
+          if (item instanceof THREE.Mesh && item.name === 'Suit_D100') {
+            clothing.shade(item.material)
+            clothing.add(item)
+          }
+        })
       }
       if (damaged) damaged.visible = !body.visible
       if (body.visible) wear.setWear(stage)

@@ -1,9 +1,10 @@
+import { FountainSpray } from './Fountain'
 import type { BreathField } from '../effects/BlowEffect'
 import * as THREE from 'three'
 import type { DestructiblePart } from '../destruction/Destructible'
 import type { WaterBodyPart } from '../hero/Ragdoll'
 import { CITY_SCALE, ISLAND_HALF, ISLAND_RADIUS } from '../world/cityLayout'
-import { ParkPond } from './ParkPond'
+import { ParkPond, shorelineAt } from './ParkPond'
 import { makeOceanMaterial } from './OceanSurface'
 
 export const SEA_LEVEL = -2.2 * CITY_SCALE
@@ -49,6 +50,13 @@ function rectangle(x: number, z: number, halfX: number, halfZ: number) {
 /** One additional local solver shared by the sea, fountain and rooftop pools. */
 export class CityWater {
   private basins: Basin[] = []
+  readonly jets = new FountainSpray()
+  private fountainLevel = 0
+  readonly fountainHeight = (point: THREE.Vector4) =>
+    (this.current && this.current !== 'ocean' && this.current.kind === 'fountain'
+      ? this.volume?.contactHeight(point)
+      : undefined) ?? this.fountainLevel
+
   private current?: Basin | 'ocean'
   private volume?: ParkPond
   private night = false
@@ -87,10 +95,16 @@ export class CityWater {
         )
       : rectangle(center.x, center.z, scale.x / 2, scale.z / 2)
     const shape = new THREE.Shape(outline.map(p => new THREE.Vector2(p.x, -p.y)))
-    const fallback = new THREE.Mesh(new THREE.ShapeGeometry(shape), this.basinMaterial)
+    const material = fountain ? makeOceanMaterial(this.basinMaterial) : this.basinMaterial
+    if (fountain) {
+      material.defines = { FOUNTAIN: 1 }
+      material.uniforms.hits = { value: this.jets.hits }
+    }
+    const fallback = new THREE.Mesh(new THREE.ShapeGeometry(shape), material)
     fallback.name = kind + ' water'
     fallback.rotation.x = -Math.PI / 2
     fallback.position.y = center.y + (fountain ? 0.09 : 0.93)
+    if (fountain) this.fountainLevel = fallback.position.y
     fallback.userData.worldSpaceEffect = true
     this.root.add(fallback)
     this.basins.push({ kind, anchor, center, outline, fallback })
@@ -101,7 +115,6 @@ export class CityWater {
     camera: THREE.Vector3,
     parts: ReadonlyMap<string, WaterBodyPart> | undefined,
     reduced: boolean,
-    jets: THREE.BufferAttribute,
     breath?: BreathField,
     swimming = false,
   ) {
@@ -179,15 +192,67 @@ export class CityWater {
       camera,
       parts,
       reduced,
-      next !== 'ocean' && next?.kind === 'fountain' ? jets : undefined,
+      next !== 'ocean' && next?.kind === 'fountain' && this.jets.visible ? this.jets.hits : undefined,
       breath,
       next === 'ocean' && swimming,
     )
+    if (this.volume.splash.speed) return this.volume.splash
+  }
+
+  private sample = new THREE.Vector3()
+
+  // Test the visible segment only. Refine the nominal plane against the local wave field.
+  beamContact(start: THREE.Vector3, end: THREE.Vector3, out: THREE.Vector3, park?: ParkPond) {
+    const dy = end.y - start.y
+    const low = Math.min(start.y, end.y)
+    const high = Math.max(start.y, end.y)
+    // Fully submerged shots vent above their far end.
+    const fraction = (y: number) => (dy && y >= low && y <= high ? (y - start.y) / dy : 1)
+    let nearest = Infinity
+    const test = (level: number, volume?: ParkPond, basin?: Basin) => {
+      if (basin && !volume && low > level) return
+      const point = this.sample
+      const surfaceAt = (t: number) => {
+        point.lerpVectors(start, end, t)
+        point.y = level
+        if (volume) return volume.contactHeight(point)
+        if (basin) return shorelineAt(point.x, point.z, basin.outline)[0] >= 0 ? level : undefined
+        return this.swimSurface(point)
+      }
+      const initial = fraction(level)
+      const height = surfaceAt(initial)
+      if (height === undefined || low > height) return
+      const t = fraction(height)
+      if (t >= nearest) return
+      const surface = t === initial ? height : surfaceAt(t)
+      if (surface === undefined || low > surface) return
+      nearest = t
+      out.set(point.x, surface, point.z)
+    }
+    // Ray hits can land slightly below a basin floor due to physics precision.
+    const floorTolerance = 0.01
+    if (high >= SEA_FLOOR - floorTolerance) test(SEA_LEVEL)
+    if (park && high >= park.center.y - floorTolerance) test(park.nominalSurface, park)
+    for (const basin of this.basins) {
+      if (high < basin.center.y - floorTolerance) continue
+      if (this.current === basin && this.volume) test(this.volume.nominalSurface, this.volume, basin)
+      else if (basin.fallback.visible) test(basin.fallback.position.y, undefined, basin)
+    }
+    return nearest < Infinity
   }
 
   swimSurface(point: THREE.Vector3Like) {
     const nominal = oceanWaterHeight(point)
     return nominal === undefined ? undefined : (this.volume?.oceanSurfaceHeight(point) ?? nominal)
+  }
+
+  near(point: THREE.Vector3Like) {
+    return (Math.abs(point.y - SEA_LEVEL) < 6 && offshore(point.x, point.z, 3)) || this.volume?.near(point)
+  }
+
+  contactHeight(point: THREE.Vector3Like) {
+    if (point.y >= SEA_FLOOR - 0.2 && oceanWaterHeight(point) !== undefined) return this.swimSurface(point)
+    return this.current === 'ocean' ? undefined : this.volume?.contactHeight(point)
   }
 
   contains(point: THREE.Vector3Like) {
@@ -213,6 +278,7 @@ export class CityWater {
     for (const basin of this.basins) {
       basin.fallback.removeFromParent()
       basin.fallback.geometry.dispose()
+      if (basin.kind === 'fountain') (basin.fallback.material as THREE.ShaderMaterial).dispose()
     }
   }
 }

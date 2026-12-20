@@ -1,0 +1,9 @@
+Water footsteps and splashes by AGFX
+https://freesound.org/people/AGFX/packs/1253/
+Creative Commons Attribution 3.0
+https://creativecommons.org/licenses/by/3.0/
+
+Source files default_water_footstep.1.ogg through default_water_footstep.3.ogg
+from https://github.com/luanti-org/minetest_game/tree/master/mods/default/sounds
+Edited for this game by trimming, fading, adjusting gain, converting to
+24 kHz mono PCM, and combining into one file. Playback varies in speed and length.

@@ -62,12 +62,15 @@ async page =>
         throw Error(kind + ' feet not isolated: ' + right)
       hand.y = 1.13
       frame()
+      if (pond.splash.speed) throw Error(kind + ' repeated a stale audio contact')
       if (pond.entryCursor !== second) throw Error(kind + ' splashed with hand still above water')
       hand.y = 0.94
       frame()
       const palm = sample(second),
         third = pond.entryCursor
       if (Math.hypot(palm[0] - hand.x, palm[1] - hand.z) > 0.04) throw Error(kind + ' splash missed palm: ' + palm)
+      if (pond.splash.part !== 'leftHand' || pond.splash.speed < 10 || pond.splash.point.distanceTo(hand) > 0.12)
+        throw Error(kind + ' missed hand audio contact with submerged feet')
       if (kind === 'ocean') {
         const dry = axis(-1.3, 1.6, 0)
         parts.set('rightHand', body(dry, axis(0.045, 0.075, 0.03)))

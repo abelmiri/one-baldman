@@ -10,6 +10,7 @@ import {
   readImpacts,
   type Strike,
 } from './FallingStoreys'
+import { CrushPlane } from './CrushPlane'
 import { subtractBox, TowerSupports } from './TowerDamage'
 import { COMPACTION, type RubblePiles } from './RubblePiles'
 import { CITY_SCALE } from '../world/cityLayout'
@@ -39,6 +40,12 @@ export class TowerCollapse {
   private packedFloors = 0
   private packed: number
   private deposited = false
+  private impact?: { point: THREE.Vector3; up: THREE.Vector3; speed: number }
+  private incline?: CrushPlane
+  private tilt = new THREE.Quaternion()
+  private shift = new THREE.Vector3()
+  private transform = new THREE.Matrix4()
+  private yieldTime = 0
   private downwardImpulse = 0
   private settling = 0
   private movingCuts: { point: THREE.Vector3; radius: number; speed: number }[] = []
@@ -201,7 +208,9 @@ export class TowerCollapse {
         if (bias) break
       }
       if (!bias) continue
-      this.settling = this.downwardImpulse = 0
+      this.settling = this.yieldTime = this.downwardImpulse = 0
+      this.impact = undefined
+      this.incline = undefined
       this.first = i
       this.crushed = this.speed = this.drop = 0
       this.lean = Math.min(1, bias.length() / 7)
@@ -224,15 +233,22 @@ export class TowerCollapse {
       width,
       this.toward.clone(),
       this.strike,
-      (collider, normal, impulsePerMass) => {
+      (collider, normal, closing, point, body) => {
         if (this.canFracture(collider)) return true
-        // A loaded floor can crush the top of its own stump, but never
-        // break the linked stack by grazing a wall or an adjacent seam.
-        if (this.falling || this.settling > 0 || !this.standing || normal.y < 0.7) return false
+        // A linked section loads its stump once. Side scrapes and resting
+        // contacts must not repeatedly supply energy to a collapse.
+        if (this.falling || !this.standing || normal.y < 0.25) return false
+        const speed = closing * normal.y
+        if (speed < 0.45) return false
         const top = this.levels[this.standing + this.packedFloors - 1]
-        if (!top?.supports.some(s => s.collider === collider)) return false
-        this.downwardImpulse = Math.max(this.downwardImpulse, impulsePerMass * normal.y)
-        return true
+        const below = this.levels[this.standing - 1]
+        if (!top?.supports.some(s => s.collider === collider) && !below.supports.some(s => s.collider === collider))
+          return false
+        if (!this.impact || speed > this.impact.speed) {
+          const up = new THREE.Vector3(0, 1, 0).applyQuaternion(body.rotation())
+          this.impact = { point, up, speed }
+        }
+        return 'support'
       },
       this.burst,
       (matrix, color) => {
@@ -298,10 +314,10 @@ export class TowerCollapse {
     for (let i = this.standing; i < floors; i++) {
       const level = this.levels[i]
       if (!level.supports.length) continue
-      const p = center.clone().setY(i * pitch + packed / 2 - level.offset)
+      const p = new THREE.Vector3().copy(level.supports[0].collider.translation())
       const panels = level.pieces.map(piece => {
-        const matrix = piece.matrix.clone()
-        matrix.elements[13] -= level.offset
+        const matrix = new THREE.Matrix4()
+        piece.mesh.getMatrixAt(piece.index, matrix)
         return { ...piece, matrix }
       })
       falling.release(
@@ -365,8 +381,8 @@ export class TowerCollapse {
     }
     this.movingCuts.length = 0
     for (const falling of this.detached) falling.contacts()
-    // Multiple manifolds during a single step count as one floor impact.
-    if (!this.settling && this.downwardImpulse > 0) this.crushLowerFloor()
+    // The contact callbacks only record loads. Edit the shapes outside Rapier.
+    if (this.impact && !this.settling && !this.yieldTime) this.loadFloor()
     for (let i = this.flying.length - 1; i >= 0; i--) {
       const { body, scale } = this.flying[i]
       readImpacts(this.world, body, this.strike)
@@ -375,6 +391,33 @@ export class TowerCollapse {
         this.removeFlying(i)
       }
     }
+  }
+
+  private loadFloor() {
+    const { pitch, center, width, depth = width } = this.tower
+    const impact = this.impact
+    this.impact = undefined
+    if (impact) {
+      // A glancing impact can dent a course without breaking all its supports.
+      this.downwardImpulse = Math.max(this.downwardImpulse, impact.speed - 2)
+      this.incline = new CrushPlane(this.tower, impact.point, impact.up, impact.speed)
+      this.burst(impact.point, Math.min(width, depth) * 0.45, impact.speed)
+    }
+    if (!this.incline) return
+    const top = this.standing * pitch
+    const radius = Math.hypot(width, depth)
+    const cut = new THREE.Box3(
+      new THREE.Vector3(center.x - radius, top - pitch, center.z - radius),
+      new THREE.Vector3(center.x + radius, top + pitch, center.z + radius),
+    )
+    this.cutLevel(this.levels[this.standing - 1], cut, undefined, this.incline)
+    // Let the struck edge yield before the remaining supports give way.
+    if (this.downwardImpulse > 0.26) this.yieldTime = Math.min(0.18, (pitch * 0.32) / this.downwardImpulse)
+    for (let i = this.standing; i < this.standing + this.packedFloors; i++) {
+      const level = this.levels[i]
+      this.move(level, level.offset, i, 1)
+    }
+    this.upload()
   }
 
   private crushLowerFloor() {
@@ -435,7 +478,7 @@ export class TowerCollapse {
     return true
   }
 
-  private cutLevel(level: Level, worldCut: THREE.Box3, beam?: THREE.Plane[]) {
+  private cutLevel(level: Level, worldCut: THREE.Box3, beam?: THREE.Plane[], plane?: CrushPlane) {
     const orientation = this.tower.rotation ?? identity
     const inverse = new THREE.Matrix4().makeRotationFromQuaternion(orientation).invert()
     const cut = this.tower.rotation ? worldCut.clone().applyMatrix4(inverse) : worldCut
@@ -449,7 +492,7 @@ export class TowerCollapse {
       const box = mesh.geometry.type === 'BoxGeometry'
       bounds.copy(box ? unit : mesh.geometry.boundingBox!).applyMatrix4(this.pose.multiplyMatrices(inverse, matrix))
       if (!cut.intersectsBox(bounds)) continue
-      const pieces = subtractBox(bounds, cut)
+      const pieces = plane ? plane.clip(bounds, this.standing * this.tower.pitch) : subtractBox(bounds, cut)
       if (!pieces) continue
       const color = new THREE.Color()
       mesh.getColorAt(index, color)
@@ -502,10 +545,10 @@ export class TowerCollapse {
         bounds.copy(cut)
       }
       if (!bounds.intersectsBox(cut)) continue
-      const pieces = subtractBox(bounds, cut)
+      const pieces = plane ? plane.clip(bounds, this.standing * this.tower.pitch) : subtractBox(bounds, cut)
       if (!pieces) continue
       changed = true
-      if (shape instanceof RAPIER.Cuboid) {
+      if (!plane && shape instanceof RAPIER.Cuboid) {
         bounds.intersect(cut)
         const volume = (box: THREE.Box3) => {
           const v = box.getSize(size)
@@ -676,17 +719,32 @@ export class TowerCollapse {
     this.flying.push({ body, scale, index, age: 0 })
   }
 
-  private move(level: Level, offset: number) {
-    if (level.offset === offset) return
+  private move(level: Level, offset: number, course?: number, fraction = 0) {
+    if (level.offset === offset && course === undefined) return
     level.offset = offset
+    // Interpolate back to level while descending. Rebuild from the original
+    // pose so subsequent impacts never accumulate rotation or translation.
+    const inclined = course !== undefined && this.incline
+    if (inclined) {
+      this.tilt.slerpQuaternions(identity, inclined.rotation, fraction)
+      const pivot = this.position.copy(this.tower.center).setY(course * this.tower.pitch)
+      const shift = this.shift.copy(pivot).applyQuaternion(this.tilt).negate().add(pivot)
+      shift.y -= inclined.drop * fraction
+      this.transform.makeRotationFromQuaternion(this.tilt).setPosition(shift)
+    }
     for (const { matrix, mesh, index } of level.pieces) {
-      this.pose.copy(matrix)
+      if (inclined) this.pose.multiplyMatrices(this.transform, matrix)
+      else this.pose.copy(matrix)
       this.pose.elements[13] -= offset
       mesh.setMatrixAt(index, this.pose)
       mesh.instanceMatrix.needsUpdate = true
     }
-    for (const { collider, position } of level.supports) {
+    for (const { collider, position, rotation } of level.supports) {
       this.position.copy(position)
+      if (inclined) {
+        this.position.applyMatrix4(this.transform)
+        collider.setRotation(this.rotation.multiplyQuaternions(this.tilt, rotation))
+      } else if (level.broken) collider.setRotation(rotation)
       this.position.y -= offset
       collider.setTranslation(this.position)
       if (this.falling && !level.broken) movingSurfaces.set(collider, this)
@@ -733,19 +791,26 @@ export class TowerCollapse {
       this.mesh.instanceMatrix.needsUpdate = true
     }
     for (const falling of this.detached) falling.render()
+    if (this.yieldTime > 0) {
+      this.yieldTime = Math.max(0, this.yieldTime - dt)
+      if (!this.yieldTime) this.crushLowerFloor()
+    }
     if (this.settling > 0) {
       const travel = pitch - packed
       const velocity = Math.sqrt(2 * fallAcceleration * Math.max(0, travel - this.settling))
       this.settling = Math.max(0, this.settling - velocity * dt - 0.5 * fallAcceleration * dt * dt)
       for (let i = 1; i < this.packedFloors; i++) {
-        this.move(this.levels[this.standing + i], i * travel - this.settling)
+        this.move(this.levels[this.standing + i], i * travel - this.settling, this.standing + i, this.settling / travel)
       }
       this.tower.footprint.height = (this.standing * pitch + this.packedFloors * packed + this.settling) / CITY_SCALE
-      if (!this.settling) {
-        if (this.standing && this.downwardImpulse > 0.26) this.crushLowerFloor()
-        else this.downwardImpulse = 0
+      if (!this.settling && this.standing) this.loadFloor()
+      else {
+        if (!this.standing) {
+          this.impact = undefined
+          this.downwardImpulse = 0
+        }
+        this.mesh.instanceMatrix.needsUpdate = true
       }
-      this.upload()
     }
     // A packed stump can still drop if supports below it fail. Only bake
     // it into permanent rubble once the last supporting floor is gone.

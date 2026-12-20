@@ -2,9 +2,9 @@ import * as THREE from 'three'
 
 const TAU = 2 * Math.PI
 const spectralBands = [
-  { k: 2.6, angle: 0, height: 0.031, phase: 0, speed: 1.0 },
-  { k: 4.35, angle: 0.38, height: 0.015, phase: 1.9, speed: 0.74 },
-  { k: 7.15, angle: -0.51, height: 0.007, phase: 4.2, speed: 0.55 },
+  { k: 2.6, angle: 0, height: 0.048, phase: 0, speed: 1.0 },
+  { k: 4.35, angle: 0.38, height: 0.024, phase: 1.9, speed: 0.74 },
+  { k: 7.15, angle: -0.51, height: 0.011, phase: 4.2, speed: 0.55 },
 ] as const
 
 /** Directional wind ripples, independent of the particle solver and super-breath. */
@@ -40,7 +40,7 @@ export class WaterWeather {
       // Keep phase continuous at the player while turning. Integrate travel
       // instead of multiplying absolute time by the current gust strength.
       const phase = reset ? band.phase : value.z + (value.x - x) * focus.x + (value.y - z) * focus.z
-      const travel = band.k * band.speed * (0.32 + this.strength * 0.66) * dt
+      const travel = band.k * band.speed * (0.32 + this.strength * 0.84) * dt
       value.set(x, z, (phase - travel) % TAU, band.height * this.strength)
     })
   }

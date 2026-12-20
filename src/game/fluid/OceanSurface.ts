@@ -1,3 +1,4 @@
+import { fountainShader } from './Fountain'
 import * as THREE from 'three'
 import { breathShader, type BreathField } from '../effects/BlowEffect'
 import { waterWeatherShader, waterWeatherUniforms, type WaterWeather } from './WaterWeather'
@@ -45,6 +46,7 @@ void main(){
 const SEA_FRAGMENT = /* glsl */ `
 ${breathShader}
 ${waterWeatherShader}
+${fountainShader}
 #ifndef SEA_NEAR
 uniform vec4 waterPatch;
 uniform bool replaceSeaPatch;
@@ -74,6 +76,10 @@ void main(){
     n.xz+=${WATER_WIND_GAIN.toFixed(1)}*force*(.42*sin(phase)*radial.xz/max(.1,length(radial))+.2*breathAxis.xz);
     n=normalize(n);
   }
+  vec3 foam=vec3(0.);
+  #ifdef FOUNTAIN
+    foam=cascade(p,n);
+  #endif
   vec3 v=normalize(cameraPosition-world);
   vec3 reflected=reflect(-v,n);
   float facing=clamp(dot(n,v),0.,1.);
@@ -84,7 +90,7 @@ void main(){
   // Highlight the leading face of reconstructed crests, not a fake ring.
   float crest=smoothstep(.03,.30,displacement)*smoothstep(.10,.65,slope);
   c+=${WATER_WIND_GAIN.toFixed(1)}*ripple*ripple*vec3(.38,.55,.58)+crest*vec3(.24,.39,.43);
-  gl_FragColor=vec4(c*mix(1.,.27,night),1.);
+  gl_FragColor=vec4((c+foam)*mix(1.,.27,night),1.);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
