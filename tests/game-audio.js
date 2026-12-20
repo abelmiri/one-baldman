@@ -57,6 +57,24 @@ async page => {
       assert(far > 0.0001 && near > far * 3, 'Collapse rumble did not increase on approach')
       audio.stop()
       audio.update(true, false, false, false, 0)
+      const basin = lab.city.cityWater.basins.find(b => b.kind === 'fountain')
+      const listen = async distance => {
+        const listener = basin.center.clone()
+        listener.x += distance
+        audio.update(true, false, false, false, 0, 0, lab.city.fountainDistance(listener))
+        await wait(450)
+        return rms()
+      }
+      const fountainFar = await listen(23)
+      const fountainNear = await listen(4)
+      assert(fountainFar > 0.0001 && fountainNear > fountainFar * 3, 'Fountain did not grow louder on approach')
+      assert(!audio.voices.size, 'Fountain used up impact voices')
+      lab.city.jets.visible = false
+      const destroyed = await listen(4)
+      lab.city.jets.visible = true
+      assert(destroyed < fountainNear * 0.03, 'Destroyed fountain still audible')
+      audio.stop()
+      audio.update(true, false, false, false, 0)
       const point = { x: 0, y: 0, z: 0 },
         right = { x: 1, y: 0, z: 0 }
       const hero = lab.ragdoll,
@@ -107,22 +125,24 @@ async page => {
       assert(audio.voices.size === 0, 'Finished impact voices leaked')
       audio.impact({ x: 1000, y: 0, z: 0 }, 30, point, right)
       assert(audio.voices.size === 0, 'Distant impact should be culled')
-      audio.update(true, true, false, true, 110, 1)
+      audio.update(true, true, false, true, 110, 1, 4)
       audio.setMuted(true)
       await wait(100)
       assert(rms() < 0.00001, 'Mute left audible output')
       audio.setMuted(false)
-      audio.update(true, true, false, true, 110, 1)
+      audio.update(true, true, false, true, 110, 1, 4)
       audio.update(false, false, false, false, 0)
       await wait(100)
       assert(rms() < 0.00001 && !audio.voices.size, 'Pause left audible output')
-      audio.update(true, true, false, true, 110, 1)
+      audio.update(true, true, false, true, 110, 1, 4)
       lab.reset()
       assert(
         audio.laser.gain.gain.value === 0 && audio.flight.gain.gain.value === 0 && audio.collapse.gain.gain.value === 0,
         'Reset left loop sounds',
       )
       return {
+        fountainFar,
+        fountainNear,
         entry,
         wade,
         splash,

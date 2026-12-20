@@ -1922,6 +1922,12 @@ export class City {
     return this.cityWater.contains(point) || !!this.parkPond?.contains(point)
   }
 
+  fountainDistance(listener: THREE.Vector3) {
+    if (!this.jets.visible) return Infinity
+    const hit = this.jets.hits[0]
+    return Math.hypot(listener.x - fountain.x * CITY_SCALE, listener.y - hit.y, listener.z - fountain.z * CITY_SCALE)
+  }
+
   updatePond(
     delta: number,
     camera: THREE.Vector3,

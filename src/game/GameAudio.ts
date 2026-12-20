@@ -20,6 +20,7 @@ export class GameAudio {
   private laser?: Loop
   private flight?: Loop
   private collapse?: Loop
+  private fountain?: GainNode
   private loopSources: AudioScheduledSourceNode[] = []
   private voices = new Set<Voice>()
   private active = false
@@ -102,7 +103,36 @@ export class GameAudio {
     return { gain, filter, tone }
   }
 
-  update(playing: boolean, laser: boolean, hitting: boolean, airborne: boolean, speed: number, collapse = 0) {
+  private createFountain(context: AudioContext, buffer: AudioBuffer) {
+    const gain = context.createGain()
+    gain.gain.value = 0
+    gain.connect(this.master!)
+    const filter = context.createBiquadFilter()
+    filter.type = 'highpass'
+    filter.frequency.value = 340
+    filter.connect(gain)
+    // Stagger the recordings so their quiet tails never coincide.
+    for (const offset of [0, 2 / 3, 4 / 3]) {
+      const source = context.createBufferSource()
+      source.buffer = buffer
+      source.loop = true
+      source.playbackRate.value = 1.12
+      source.connect(filter)
+      source.start(0, offset)
+      this.loopSources.push(source)
+    }
+    return gain
+  }
+
+  update(
+    playing: boolean,
+    laser: boolean,
+    hitting: boolean,
+    airborne: boolean,
+    speed: number,
+    collapse = 0,
+    fountainDistance = Infinity,
+  ) {
     this.active = playing
     const context = this.context
     if (!context || !this.laser || !this.flight || !this.collapse) return
@@ -111,6 +141,9 @@ export class GameAudio {
       return
     }
     const now = context.currentTime
+    const proximity = clamp(1 - fountainDistance / 32)
+    if (proximity && !this.fountain && this.waterBuffer) this.fountain = this.createFountain(context, this.waterBuffer)
+    this.fountain?.gain.setTargetAtTime(0.82 * proximity ** 2, now, 0.09)
     const travel = clamp(speed / 110)
     const rumble = clamp(collapse)
     this.collapse.gain.gain.setTargetAtTime(rumble * 1.45, now, 0.11)
@@ -236,10 +269,10 @@ export class GameAudio {
   stop() {
     const context = this.context
     if (!context) return
-    for (const loop of [this.laser, this.flight, this.collapse]) {
-      if (!loop) continue
-      loop.gain.gain.cancelScheduledValues(context.currentTime)
-      loop.gain.gain.setValueAtTime(0, context.currentTime)
+    for (const gain of [this.laser?.gain, this.flight?.gain, this.collapse?.gain, this.fountain]) {
+      if (!gain) continue
+      gain.gain.cancelScheduledValues(context.currentTime)
+      gain.gain.setValueAtTime(0, context.currentTime)
     }
     for (const voice of this.voices) {
       voice.sources.forEach(source => {
@@ -266,6 +299,7 @@ export class GameAudio {
     this.context = undefined
     this.master = undefined
     this.compressor = undefined
+    this.fountain = undefined
     this.waterBuffer = undefined
     this.noise = undefined
     this.laser = this.flight = this.collapse = undefined

@@ -662,6 +662,7 @@ export class ClothLab {
       !!this.ragdoll?.isAirborne,
       this.ragdoll?.speed ?? 0,
       collapse,
+      this.city.fountainDistance(this.cameraView === 'player' ? this.focus : this.camera.position),
     )
     if (this.settings.playing && this.ragdoll) this.waterSounds(this.ragdoll)
     if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0, collapse)
