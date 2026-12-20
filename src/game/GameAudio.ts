@@ -18,6 +18,8 @@ export class GameAudio {
   private active = false
   private muted = false
   private disposed = false
+  private lastSplash = -Infinity
+  private lastWade = -Infinity
   private lastImpact = -Infinity
   private lastDebris = -Infinity
 
@@ -34,7 +36,7 @@ export class GameAudio {
         const context = new AudioContext({ latencyHint: 'interactive' })
         this.context = context
         this.master = context.createGain()
-        this.master.gain.value = .65
+        this.master.gain.value = 0.65
         this.compressor = context.createDynamicsCompressor()
         this.compressor.threshold.value = -15
         this.compressor.ratio.value = 5
@@ -42,9 +44,9 @@ export class GameAudio {
         this.noise = context.createBuffer(1, context.sampleRate * 2, context.sampleRate)
         const samples = this.noise.getChannelData(0)
         for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
-        this.laser = this.createLoop('sawtooth', 110, 'bandpass', 1500, .055)
-        this.flight = this.createLoop('sine', 42, 'lowpass', 400, .1)
-        this.collapse = this.createLoop('triangle', 38, 'lowpass', 220, .045)
+        this.laser = this.createLoop('sawtooth', 110, 'bandpass', 1500, 0.055)
+        this.flight = this.createLoop('sine', 42, 'lowpass', 400, 0.1)
+        this.collapse = this.createLoop('triangle', 38, 'lowpass', 220, 0.045)
       } catch {
         // Audio support/device failures must never prevent gameplay.
         this.releaseGraph()
@@ -54,7 +56,13 @@ export class GameAudio {
     if (this.context?.state !== 'running') void this.context?.resume().catch(() => {})
   }
 
-  private createLoop(type: OscillatorType, frequency: number, filterType: BiquadFilterType, cutoff: number, toneLevel: number): Loop {
+  private createLoop(
+    type: OscillatorType,
+    frequency: number,
+    filterType: BiquadFilterType,
+    cutoff: number,
+    toneLevel: number,
+  ): Loop {
     const context = this.context!
     const gain = context.createGain()
     gain.gain.value = 0
@@ -62,7 +70,7 @@ export class GameAudio {
     const filter = context.createBiquadFilter()
     filter.type = filterType
     filter.frequency.value = cutoff
-    filter.Q.value = .7
+    filter.Q.value = 0.7
     filter.connect(gain)
     const noise = context.createBufferSource()
     noise.buffer = this.noise!
@@ -84,19 +92,86 @@ export class GameAudio {
     this.active = playing
     const context = this.context
     if (!context || !this.laser || !this.flight || !this.collapse) return
-    if (!playing || this.muted) { this.stop(); return }
+    if (!playing || this.muted) {
+      this.stop()
+      return
+    }
     const now = context.currentTime
     const travel = clamp(speed / 110)
     const rumble = clamp(collapse)
-    this.collapse.gain.gain.setTargetAtTime(rumble * 1.45, now, .11)
-    this.collapse.filter.frequency.setTargetAtTime(130 + 470 * rumble, now, .14)
-    this.collapse.tone.frequency.setTargetAtTime(36 + 8 * rumble + 3 * Math.sin(now * 7), now, .08)
-    this.laser.gain.gain.setTargetAtTime(laser ? (hitting ? .28 : .19) : 0, now, .035)
-    this.laser.filter.frequency.setTargetAtTime(hitting ? 2300 : 1500, now, .06)
-    this.laser.tone.frequency.setTargetAtTime(hitting ? 138 : 110, now, .04)
-    this.flight.gain.gain.setTargetAtTime(airborne ? .07 + travel * .65 : 0, now, .12)
-    this.flight.filter.frequency.setTargetAtTime(350 + travel * 2300, now, .15)
-    this.flight.tone.frequency.setTargetAtTime(42 + travel * 50, now, .15)
+    this.collapse.gain.gain.setTargetAtTime(rumble * 1.45, now, 0.11)
+    this.collapse.filter.frequency.setTargetAtTime(130 + 470 * rumble, now, 0.14)
+    this.collapse.tone.frequency.setTargetAtTime(36 + 8 * rumble + 3 * Math.sin(now * 7), now, 0.08)
+    this.laser.gain.gain.setTargetAtTime(laser ? (hitting ? 0.28 : 0.19) : 0, now, 0.035)
+    this.laser.filter.frequency.setTargetAtTime(hitting ? 2300 : 1500, now, 0.06)
+    this.laser.tone.frequency.setTargetAtTime(hitting ? 138 : 110, now, 0.04)
+    this.flight.gain.gain.setTargetAtTime(airborne ? 0.07 + travel * 0.65 : 0, now, 0.12)
+    this.flight.filter.frequency.setTargetAtTime(350 + travel * 2300, now, 0.15)
+    this.flight.tone.frequency.setTargetAtTime(42 + travel * 50, now, 0.15)
+  }
+
+  /** A broad entry splash or a short slosh with a rising bubble at foot plant. */
+  water(speed: number, distance: number, step = false, side = 0) {
+    const context = this.context
+    if (
+      !context ||
+      context.state !== 'running' ||
+      !this.active ||
+      this.muted ||
+      this.voices.size >= 10 ||
+      distance > 85
+    )
+      return
+    const now = context.currentTime
+    if (now - this.lastSplash < 0.22 || (step && now - this.lastWade < 0.11)) return
+    if (step) this.lastWade = now
+    else this.lastSplash = now
+    const power = clamp(speed / (step ? 7 : 19))
+    const duration = step ? 0.23 + power * 0.09 : 0.47 + power * 0.49
+    const level = (step ? 0.17 + 0.13 * power : 0.38 + 0.54 * power) / (1 + distance / 19)
+    const output = context.createGain()
+    output.gain.setValueAtTime(0, now)
+    output.gain.linearRampToValueAtTime(level, now + 0.009)
+    output.gain.exponentialRampToValueAtTime(level * 0.45, now + duration * 0.32)
+    output.gain.exponentialRampToValueAtTime(0.0001, now + duration)
+    const pan = context.createStereoPanner()
+    pan.pan.value = side * 0.18
+    output.connect(pan).connect(this.master!)
+
+    const spray = context.createBufferSource()
+    spray.buffer = this.noise!
+    spray.playbackRate.value = 0.86 + Math.random() * 0.24
+    const filter = context.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.Q.value = 0.54
+    filter.frequency.setValueAtTime(step ? 780 : 420, now)
+    filter.frequency.exponentialRampToValueAtTime(2300 + 2600 * power, now + duration * 0.19)
+    filter.frequency.exponentialRampToValueAtTime(690, now + duration)
+    spray.connect(filter).connect(output)
+    const voice: Voice = { sources: [spray], nodes: [spray, filter, output, pan] }
+    for (let i = 0; i < (step ? 2 : 5); i++) {
+      const bubble = context.createOscillator(),
+        envelope = context.createGain()
+      const start = now + duration * (0.09 + i * 0.11 + Math.random() * 0.06)
+      const pitch = (step ? 340 : 155) * (1 + Math.random() * 1.7)
+      bubble.frequency.setValueAtTime(pitch, start)
+      bubble.frequency.exponentialRampToValueAtTime(pitch * 1.8, start + 0.064)
+      envelope.gain.setValueAtTime(0, start)
+      envelope.gain.linearRampToValueAtTime(0.15, start + 0.005)
+      envelope.gain.exponentialRampToValueAtTime(0.0001, start + 0.069)
+      bubble.connect(envelope).connect(output)
+      bubble.start(start)
+      bubble.stop(start + 0.07)
+      voice.nodes.push(bubble, envelope)
+      voice.sources.push(bubble)
+    }
+    this.voices.add(voice)
+    spray.onended = () => {
+      voice.nodes.forEach(node => node.disconnect())
+      this.voices.delete(voice)
+    }
+    spray.start(now, Math.random() * 0.65)
+    spray.stop(now + duration)
   }
 
   /** Relative speed selects a soft landing thud or a heavy crash with debris. */
@@ -104,37 +179,39 @@ export class GameAudio {
     const context = this.context
     if (!context || context.state !== 'running' || !this.active || this.muted || speed < 1.4) return
     const now = context.currentTime
-    if (now - (debris ? this.lastDebris : this.lastImpact) < (debris ? .12 : .085) || this.voices.size >= 10) return
-    const dx = point.x - listener.x, dy = point.y - listener.y, dz = point.z - listener.z
+    if (now - (debris ? this.lastDebris : this.lastImpact) < (debris ? 0.12 : 0.085) || this.voices.size >= 10) return
+    const dx = point.x - listener.x,
+      dy = point.y - listener.y,
+      dz = point.z - listener.z
     const distance = Math.hypot(dx, dy, dz)
     if (distance > 160) return
     if (debris) this.lastDebris = now
     else this.lastImpact = now
     const power = clamp(speed / 35)
     const heavy = !debris && speed >= 12
-    const duration = debris ? .32 : heavy ? .65 : .22
-    const level = (debris ? .28 : .18 + power * .5) / (1 + distance / 24)
+    const duration = debris ? 0.32 : heavy ? 0.65 : 0.22
+    const level = (debris ? 0.28 : 0.18 + power * 0.5) / (1 + distance / 24)
     const output = context.createGain()
     output.gain.setValueAtTime(0, now)
-    output.gain.linearRampToValueAtTime(level, now + .004)
-    output.gain.exponentialRampToValueAtTime(.0001, now + duration)
+    output.gain.linearRampToValueAtTime(level, now + 0.004)
+    output.gain.exponentialRampToValueAtTime(0.0001, now + duration)
     const pan = context.createStereoPanner()
-    pan.pan.value = clamp((dx * right.x + dy * right.y + dz * right.z) / Math.max(distance, 1), -.85, .85)
+    pan.pan.value = clamp((dx * right.x + dy * right.y + dz * right.z) / Math.max(distance, 1), -0.85, 0.85)
     output.connect(pan).connect(this.master!)
 
     const noise = context.createBufferSource()
     noise.buffer = this.noise!
-    noise.playbackRate.value = .75 + Math.random() * .5
+    noise.playbackRate.value = 0.75 + Math.random() * 0.5
     const filter = context.createBiquadFilter()
     filter.type = debris ? 'bandpass' : 'lowpass'
     filter.frequency.value = debris ? 1800 : heavy ? 1600 : 650
-    filter.Q.value = .65
+    filter.Q.value = 0.65
     noise.connect(filter).connect(output)
     const thump = context.createOscillator()
     thump.frequency.setValueAtTime((heavy ? 130 : 95) + Math.random() * 20, now)
     thump.frequency.exponentialRampToValueAtTime(heavy ? 28 : 45, now + duration)
     const bass = context.createGain()
-    bass.gain.value = debris ? .12 : .65
+    bass.gain.value = debris ? 0.12 : 0.65
     thump.connect(bass).connect(output)
     const voice: Voice = { sources: [noise, thump], nodes: [noise, filter, thump, bass, output, pan] }
     this.voices.add(voice)
@@ -142,7 +219,7 @@ export class GameAudio {
       voice.nodes.forEach(node => node.disconnect())
       this.voices.delete(voice)
     }
-    noise.start(now, Math.random() * .8)
+    noise.start(now, Math.random() * 0.8)
     thump.start(now)
     noise.stop(now + duration)
     thump.stop(now + duration)
@@ -164,17 +241,23 @@ export class GameAudio {
       loop.gain.gain.setValueAtTime(0, context.currentTime)
     }
     for (const voice of this.voices) {
-      voice.sources.forEach(source => { source.onended = null; source.stop() })
+      voice.sources.forEach(source => {
+        source.onended = null
+        source.stop()
+      })
       voice.nodes.forEach(node => node.disconnect())
     }
     this.voices.clear()
-    this.lastImpact = this.lastDebris = -Infinity
+    this.lastSplash = this.lastWade = this.lastImpact = this.lastDebris = -Infinity
     this.active = false
   }
 
   private releaseGraph() {
     this.stop()
-    this.loopSources.forEach(source => { source.stop(); source.disconnect() })
+    this.loopSources.forEach(source => {
+      source.stop()
+      source.disconnect()
+    })
     this.loopSources.length = 0
     this.master?.disconnect()
     this.compressor?.disconnect()

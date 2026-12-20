@@ -4,41 +4,51 @@ async page => {
   await page.getByRole('button', { name: 'شروع بازی', exact: true }).click()
   await page.locator('.game-loading').waitFor({ state: 'detached' })
   return page.evaluate(async () => {
-    const T = await import('/node_modules/.vite/deps/three.js')
-    const { default: R } = await import('/node_modules/@dimforge/rapier3d/rapier.js')
+    const T = await import('/tests/helpers/three.js')
+    const { default: R } = await import('/tests/helpers/rapier.js')
     const { Ragdoll } = await import('/src/game/hero/Ragdoll.ts')
-    const assert = (ok, message) => { if (!ok) throw Error(message) }
-    const root = document.getElementById('root')
-    const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current
-    const find = f => !f ? null : f.type?.name === 'App' ? f : find(f.child) || find(f.sibling)
-    let hook = find(fiber).memoizedState
-    while (hook && !hook.memoizedState?.current?.ragdoll) hook = hook.next
-    const lab = hook.memoizedState.current
+    const assert = (ok, message) => {
+      if (!ok) throw Error(message)
+    }
+    const lab = (await import('/tests/helpers/game.js')).currentGame()
     cancelAnimationFrame(lab.raf)
-    const city = lab.city, destruction = city.destruction
-    const pavilion = destruction.objects.find(o => o.kind === 'building' && o.parts.length === 13 &&
-      Math.abs(o.parts[0].matrix.elements[12] + 22.5) < .01)
+    const city = lab.city,
+      destruction = city.destruction
+    const pavilion = destruction.objects.find(
+      o => o.kind === 'building' && o.parts.length === 13 && Math.abs(o.parts[0].matrix.elements[12] + 22.5) < 0.01,
+    )
     assert(pavilion && pavilion.colliders.length === 13, 'pavilion missing physical parts')
     // Copy actual city colliders into a small fixture so walking is tested
     // against the authored geometry without unrelated benches or traffic.
     const world = new R.World({ x: 0, y: -9.81, z: 0 })
-    world.createCollider(R.ColliderDesc.cuboid(100, .1, 100).setTranslation(0, -.01, 0))
-    for (const c of pavilion.colliders) world.createCollider(new R.ColliderDesc(c.shape)
-      .setTranslation(c.translation().x + 22.5, c.translation().y, c.translation().z + 18).setRotation(c.rotation()))
+    world.createCollider(R.ColliderDesc.cuboid(100, 0.1, 100).setTranslation(0, -0.01, 0))
+    for (const c of pavilion.colliders)
+      world.createCollider(
+        new R.ColliderDesc(c.shape)
+          .setTranslation(c.translation().x + 22.5, c.translation().y, c.translation().z + 18)
+          .setRotation(c.rotation()),
+      )
     const hero = new Ragdoll(world, new T.Scene(), 0, true)
-    const angle = Math.PI / 8, heading = new T.Vector3(Math.sin(angle), 0, Math.cos(angle))
+    const angle = Math.PI / 8,
+      heading = new T.Vector3(Math.sin(angle), 0, Math.cos(angle))
     const offset = heading.clone().multiplyScalar(-11)
-    for (const { body } of hero.parts.values()) body.setTranslation(new T.Vector3().copy(body.translation()).add(offset), true)
+    for (const { body } of hero.parts.values())
+      body.setTranslation(new T.Vector3().copy(body.translation()).add(offset), true)
     hero.supportTarget.add(offset)
-    hero.onImpact = () => { throw Error('walkable pavilion emitted collision') }
+    hero.onImpact = () => {
+      throw Error('walkable pavilion emitted collision')
+    }
     const step = (forward, running = false) => {
-      hero.setFlight(false, 0, 0, .09)
+      hero.setFlight(false, 0, 0, 0.09)
       hero.setFlightAim(heading, 1)
       hero.setMovement(heading.x * forward, heading.z * forward, running, false)
       hero.step(1 / 60)
       world.step()
       hero.checkForImpact()
-      assert(!hero.isReleased && !hero.isAirborne, 'pavilion caused fall: ' + JSON.stringify(hero.parts.get('pelvis').body.translation()))
+      assert(
+        !hero.isReleased && !hero.isAirborne,
+        'pavilion caused fall: ' + JSON.stringify(hero.parts.get('pelvis').body.translation()),
+      )
     }
     try {
       let max = 0
@@ -46,16 +56,20 @@ async page => {
         step(1)
         max = Math.max(max, hero.groundHeight)
       }
-      assert(max > .99, 'pavilion top was not reached: ' + max)
-      assert(hero.groundHeight > .99, 'hero sank through platform')
+      assert(max > 0.99, 'pavilion top was not reached: ' + max)
+      assert(hero.groundHeight > 0.99, 'hero sank through platform')
       for (let i = 0; i < 250; i++) step(-1)
-      assert(hero.groundHeight < .13, 'hero did not descend')
+      assert(hero.groundHeight < 0.13, 'hero did not descend')
       for (let i = 0; i < 104; i++) step(1, true)
-      assert(hero.groundHeight > .99, 'running did not climb the pavilion')
+      assert(hero.groundHeight > 0.99, 'running did not climb the pavilion')
       for (let i = 0; i < 55; i++) step(0)
-      assert(hero.groundHeight > .99, 'standing lost pavilion support')
-    } finally { hero.dispose(); world.free() }
-    const normal = new T.Vector3(0,0,-1), direction = normal.clone().negate()
+      assert(hero.groundHeight > 0.99, 'standing lost pavilion support')
+    } finally {
+      hero.dispose()
+      world.free()
+    }
+    const normal = new T.Vector3(0, 0, -1),
+      direction = normal.clone().negate()
     const cutPavilion = async tool => {
       lab.reset()
       lab.world.step()
@@ -69,21 +83,31 @@ async page => {
       if (tool === 'laser') destruction.ignite(column, point, direction, hit.normal)
       if (tool === 'wind') destruction.blow(origin, direction, 4, 80)
       for (let i = 0; i < 500 && (destruction.burns.length || destruction.carveJob); i++) {
-        destruction.updateBurns(1/60)
+        destruction.updateBurns(1 / 60)
         await new Promise(resolve => setTimeout(resolve, 5))
       }
       assert(pavilion.damaged, 'pavilion did not respond to ' + tool)
-      assert(destruction.chunks.some(c => c.owner === pavilion && c.colliders.length), 'pavilion lost physical fragments')
+      assert(
+        destruction.chunks.some(c => c.owner === pavilion && c.colliders.length),
+        'pavilion lost physical fragments',
+      )
     }
     for (const tool of ['impact', 'laser', 'wind']) await cutPavilion(tool)
     const props = destruction.objects.filter(o => o.kind === 'prop')
-    assert(props.every(o => o.parts.length && o.colliders.length), 'unregistered fixture')
+    assert(
+      props.every(o => o.parts.length && o.colliders.length),
+      'unregistered fixture',
+    )
     const fountain = city.fountain
     const lamp = city.streetLampPools.owners[0]
     for (const owner of [fountain, lamp]) {
-      const collider = owner.colliders[0], hit = new T.Vector3().copy(collider.translation())
+      const collider = owner.colliders[0],
+        hit = new T.Vector3().copy(collider.translation())
       destruction.ignite(collider, hit, normal.clone().negate(), normal)
-      assert(owner.damaged && destruction.chunks.some(c => c.owner === owner && c.body), 'fixture failed laser destruction')
+      assert(
+        owner.damaged && destruction.chunks.some(c => c.owner === owner && c.body),
+        'fixture failed laser destruction',
+      )
     }
     city.update(1)
     assert(!city.jets.visible, 'destroyed fountain still spraying')

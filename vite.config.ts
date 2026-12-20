@@ -10,10 +10,21 @@ const offlineGame = () => ({
   name: 'offline-game',
   apply: 'build' as const,
   enforce: 'post' as const,
-  generateBundle(_options: unknown, bundle: Record<string, { type: string; code?: string; source?: string | Uint8Array }>) {
-    const publicFiles = ['favicon.svg', 'manifest.webmanifest', 'icons/icon-192.png',
-      'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
-      'water-shared/mls-mpm.mjs', 'water-shared/fluid-field.mjs', 'water-shared/pond-compute.mjs']
+  generateBundle(
+    _options: unknown,
+    bundle: Record<string, { type: string; code?: string; source?: string | Uint8Array }>,
+  ) {
+    const publicFiles = [
+      'favicon.svg',
+      'manifest.webmanifest',
+      'icons/icon-192.png',
+      'icons/icon-512.png',
+      'icons/icon-maskable-512.png',
+      'icons/apple-touch-icon.png',
+      'water-shared/mls-mpm.mjs',
+      'water-shared/fluid-field.mjs',
+      'water-shared/pond-compute.mjs',
+    ]
     const files = [...Object.keys(bundle).filter(file => !file.endsWith('.map')), ...publicFiles]
     const hash = createHash('sha256')
     for (const file of Object.keys(bundle).sort()) {
@@ -22,7 +33,10 @@ const offlineGame = () => ({
     }
     // Vite includes public assets in neither the bundle nor its hashes.
     for (const file of publicFiles) hash.update(readFileSync(new URL(`./public/${file}`, import.meta.url)))
-    this.emitFile({ type: 'asset', fileName: 'sw.js', source: `
+    this.emitFile({
+      type: 'asset',
+      fileName: 'sw.js',
+      source: `
 const PREFIX = 'coastal-city-';
 const CACHE = PREFIX + '${hash.digest('hex').slice(0, 16)}';
 const URLS = ${JSON.stringify(files)}.map(path => new URL(path, self.registration.scope).href);
@@ -50,7 +64,8 @@ self.addEventListener('fetch', event => {
     event.respondWith(caches.open(CACHE).then(async cache => (await cache.match(event.request, { ignoreVary: true })) || fetch(event.request)));
   }
 });
-` })
+`,
+    })
   },
 })
 

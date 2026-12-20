@@ -6,15 +6,19 @@ export class ImpactTime {
   private duration = 0
   private minimum = 1
 
-  get phase() { return this.age < this.duration ? this.age / this.duration : 1 }
+  get phase() {
+    return this.age < this.duration ? this.age / this.duration : 1
+  }
 
-  reset() { this.age = Infinity }
+  reset() {
+    this.age = Infinity
+  }
 
   hit(speed: number) {
-    if (speed < HARD_IMPACT || this.age < this.duration + .55) return false
+    if (speed < HARD_IMPACT || this.age < this.duration + 0.55) return false
     const power = Math.min(1, (speed - HARD_IMPACT) / 60)
-    this.minimum = .32 - .18 * power
-    this.duration = .38 + .32 * power
+    this.minimum = 0.32 - 0.18 * power
+    this.duration = 0.38 + 0.32 * power
     this.age = 0
     return true
   }
@@ -26,7 +30,7 @@ export class ImpactTime {
 
   get scale() {
     if (this.age >= this.duration) return 1
-    const t = Math.max(0, (this.age / this.duration - .42) / .58)
+    const t = Math.max(0, (this.age / this.duration - 0.42) / 0.58)
     return this.minimum + (1 - this.minimum) * t * t * (3 - 2 * t)
   }
 }

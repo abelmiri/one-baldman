@@ -5,8 +5,12 @@ export class LaserCharge {
   private remaining = LASER_FIRE_SECONDS
   private cooling = false
 
-  get level() { return this.remaining / LASER_FIRE_SECONDS }
-  get isCooling() { return this.cooling }
+  get level() {
+    return this.remaining / LASER_FIRE_SECONDS
+  }
+  get isCooling() {
+    return this.cooling
+  }
 
   update(seconds: number, fired: boolean) {
     if (fired) {
@@ -16,7 +20,10 @@ export class LaserCharge {
         this.cooling = true
       }
     } else {
-      this.remaining = Math.min(LASER_FIRE_SECONDS, this.remaining + seconds * LASER_FIRE_SECONDS / LASER_RECHARGE_SECONDS)
+      this.remaining = Math.min(
+        LASER_FIRE_SECONDS,
+        this.remaining + (seconds * LASER_FIRE_SECONDS) / LASER_RECHARGE_SECONDS,
+      )
       if (this.remaining > LASER_FIRE_SECONDS - 1e-8) this.reset()
     }
   }

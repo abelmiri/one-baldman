@@ -1,44 +1,25 @@
-import { fabricMaterial } from './hero/FabricAir'
-import { breaksOnContact } from './destruction/LaserDestruction'
-import { HARD_IMPACT, ImpactTime } from './ImpactTime'
+import RAPIER from '@dimforge/rapier3d'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import RAPIER from '@dimforge/rapier3d'
+import { GameAudio } from './GameAudio'
+import type { CameraView, FlightTelemetry, MovementDirection, Settings } from './GameTypes'
+import { HARD_IMPACT, ImpactTime } from './ImpactTime'
+import { LaserCharge } from './LaserCharge'
+import { breaksOnContact } from './destruction/LaserDestruction'
+import { BlowEffect, BLOW_RANGE, BreathField } from './effects/BlowEffect'
+import { HeatVision } from './effects/HeatVision'
+import { ImpactDust } from './effects/ImpactDust'
+import { ImpactFlash } from './effects/ImpactFlash'
+import { ImpactShake } from './effects/ImpactShake'
+import { WindEffect, windAt } from './effects/WindEffect'
+import { CapeMotion } from './hero/CapeMotion'
+import { CapePattern } from './hero/CapePattern'
+import { CapeScraps } from './hero/CapeScraps'
+import { CapeSurface } from './hero/CapeSurface'
+import { fabricMaterial } from './hero/FabricAir'
 import { Ragdoll } from './hero/Ragdoll'
 import { City } from './world/City'
 import { CITY_SCALE, ISLAND_HALF } from './world/cityLayout'
-import { HeatVision } from './effects/HeatVision'
-import { CapeSurface } from './hero/CapeSurface'
-import { CapeScraps } from './hero/CapeScraps'
-import { CapePattern } from './hero/CapePattern'
-import { CapeMotion } from './hero/CapeMotion'
-import { ImpactDust } from './effects/ImpactDust'
-import { ImpactFlash } from './effects/ImpactFlash'
-import { WindEffect, windAt } from './effects/WindEffect'
-import { BlowEffect, BLOW_RANGE } from './effects/BlowEffect'
-import { GameAudio } from './GameAudio'
-import { LaserCharge } from './LaserCharge'
-import { ImpactShake } from './effects/ImpactShake'
-
-export type Mode = 'cape' | 'falling'
-export type MovementDirection = 'forward' | 'backward' | 'left' | 'right'
-export type CameraView = 'city' | 'player'
-export type FlightTelemetry = {
-  state: 'grounded' | 'flying' | 'landing' | 'released' | 'recovering'
-  altitude: number; speed: number; x: number; z: number; heading: number
-  laserCharge: number; laserCooling: boolean; laserFiring: boolean
-}
-export type Settings = {
-  mode: Mode
-  wind: number
-  windDirection: number
-  gravity: number
-  stiffness: number
-  playing: boolean
-  standing: boolean
-  gait: 'walk' | 'run'
-  sitting: boolean
-}
 
 // Render tailoring separately: 53% fewer physics particles than the 19×19 grid.
 const COUNT = 13
@@ -61,7 +42,7 @@ const CAMERA_SHOULDER_OFFSET = 1.4
 const CAMERA_DEFAULT_ZOOM = 1.2
 const CAMERA_GROUNDED_ZOOM = 1.22
 const CAMERA_INTERIOR_ZOOM = 1.3
-const CAMERA_GROUND_CLEARANCE = .35
+const CAMERA_GROUND_CLEARANCE = 0.35
 const DAY_SKY = '#77cbfa'
 const DAY_AMBIENT = '#e2f5ff'
 const DAY_SUN = '#fff0d6'
@@ -81,7 +62,9 @@ export class ClothLab {
   private fog = new THREE.Fog(this.sky, 450, 1100)
   private touchDevice = window.matchMedia('(pointer: coarse)').matches
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 1600)
-  get mapBuildings() { return this.city.mapBuildings }
+  get mapBuildings() {
+    return this.city.mapBuildings
+  }
   private city: City
   private cameraView: CameraView = 'player'
   private ambient = new THREE.HemisphereLight(DAY_AMBIENT, '#799b73', 1.6)
@@ -93,7 +76,7 @@ export class ClothLab {
   private capeSurface: CapeSurface | null = null
   private capePattern = new CapePattern(COUNT)
   private scraps = new CapeScraps(this.scene)
-  private capeStrike = .5
+  private capeStrike = 0.5
   private capeMotion: CapeMotion | null = null
   private fastCape = false
   private clothPositions = new Float32Array(0)
@@ -122,8 +105,18 @@ export class ClothLab {
   private impactDestruction = false
   private impactDestructionUntil: number | null = null
   private impactDestructionRecovery = false
-  private destructionContacts: { collider: RAPIER.Collider; point: THREE.Vector3; normal: THREE.Vector3; speed: number }[] = []
-  private flightContacts: { collider: RAPIER.Collider; from: THREE.Vector3; to: THREE.Vector3; normal: THREE.Vector3 }[] = []
+  private destructionContacts: {
+    collider: RAPIER.Collider
+    point: THREE.Vector3
+    normal: THREE.Vector3
+    speed: number
+  }[] = []
+  private flightContacts: {
+    collider: RAPIER.Collider
+    from: THREE.Vector3
+    to: THREE.Vector3
+    normal: THREE.Vector3
+  }[] = []
   private impactFlash: ImpactFlash
   private capeWear = 0
   private suitWear = 0
@@ -137,9 +130,10 @@ export class ClothLab {
   private impactDust: ImpactDust
   private windEffect: WindEffect
   private blowEffect: BlowEffect
-  private blowOrigin = new THREE.Vector3()
-  private blowDirection = new THREE.Vector3()
+  private breath = new BreathField()
   private audio = new GameAudio()
+  private wet = false
+  private swingingFeet = 0
   private telemetryTime = 0
   private renderDirty = true
   private disposed = false
@@ -156,19 +150,29 @@ export class ClothLab {
   private keyLight = new THREE.DirectionalLight(DAY_SUN, 3)
   private sunOffset = new THREE.Vector3(-75, 140, 65)
 
-  constructor(private host: HTMLElement, settings: Settings,
+  constructor(
+    private host: HTMLElement,
+    settings: Settings,
     private onTelemetry: (telemetry: FlightTelemetry) => void = () => {},
-    private onPointerUnlock: () => void = () => {}) {
+    private onPointerUnlock: () => void = () => {},
+  ) {
     this.settings = { ...settings }
-    this.renderer = new THREE.WebGLRenderer({ antialias: !this.touchDevice, alpha: false, powerPreference: 'high-performance' })
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.touchDevice,
+      alpha: false,
+      powerPreference: 'high-performance',
+    })
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = .95
+    this.renderer.toneMappingExposure = 0.95
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.domElement.className = 'scene-canvas'
     this.renderer.domElement.tabIndex = 0
-    this.renderer.domElement.setAttribute('aria-label', 'کچل‌من؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F یا کلیک چپ لیزر چشم، G فوت پرقدرت، X رهاشدن، X یا Space بازگشت کنترل؛ کلیک برای کنترل موس و Escape برای منو')
+    this.renderer.domElement.setAttribute(
+      'aria-label',
+      'کچل‌من؛ WASD حرکت، Space برخاستن و صعود، W پرواز در جهت موس، Shift همراه W سرعت ۱۰ برابر، C فرود، F یا کلیک چپ لیزر چشم، G فوت پرقدرت، X رهاشدن، X یا Space بازگشت کنترل؛ کلیک برای کنترل موس و Escape برای منو',
+    )
     host.appendChild(this.renderer.domElement)
 
     this.camera.position.set(0, 250, 190)
@@ -178,8 +182,8 @@ export class ClothLab {
     this.controls.enablePan = false
     this.controls.minDistance = 4
     this.controls.maxDistance = 600
-    this.controls.maxPolarAngle = Math.PI - .08
-    this.controls.minPolarAngle = .08
+    this.controls.maxPolarAngle = Math.PI - 0.08
+    this.controls.minPolarAngle = 0.08
     this.controls.target.set(0, 0, 0)
     this.controls.addEventListener('change', this.invalidate)
 
@@ -195,12 +199,18 @@ export class ClothLab {
     key.shadow.camera.right = 115
     key.shadow.camera.top = 115
     key.shadow.camera.bottom = -115
-    key.shadow.normalBias = .16
+    key.shadow.normalBias = 0.16
     key.shadow.bias = -0.00005
     this.scene.add(key, key.target)
 
-    this.impactDust = new ImpactDust(this.scene)
-    this.city = new City(this.scene, this.renderer.capabilities.getMaxAnisotropy(), this.invalidate, this.onDebris)
+    this.impactDust = new ImpactDust(this.scene, this.breath)
+    this.city = new City(
+      this.scene,
+      this.renderer.capabilities.getMaxAnisotropy(),
+      this.invalidate,
+      this.onDebris,
+      this.breath,
+    )
     this.heatVision = new HeatVision(this.scene)
     this.impactFlash = new ImpactFlash(this.scene)
     this.windEffect = new WindEffect(this.scene)
@@ -245,6 +255,8 @@ export class ClothLab {
   }
 
   reset() {
+    this.wet = false
+    this.swingingFeet = 0
     this.impactTime.reset()
     this.impactFlash.update(1, 1, this.camera.aspect)
     this.capeWear = 0
@@ -260,6 +272,7 @@ export class ClothLab {
     this.clearMovement()
     this.skipFirstMouseShot = true
     this.laserCharge.reset()
+    this.breath.reset()
     this.impactDust.clear()
     this.capeMotion = null
     this.capePattern = new CapePattern(COUNT)
@@ -300,7 +313,7 @@ export class ClothLab {
       // and the entire middle section follows the upper back, without gaps.
       for (let column = 0; column < COUNT; column++) {
         const across = column / (COUNT - 1)
-        const part = across < .14 ? 'rightShoulder' : across > .86 ? 'leftShoulder' : 'chest'
+        const part = across < 0.14 ? 'rightShoulder' : across > 0.86 ? 'leftShoulder' : 'chest'
         this.cloth.attachParticle(column * COUNT, this.ragdoll.capeBodies.get(part)!)
       }
       this.capeMotion = new CapeMotion(this.cloth, this.ragdoll.capeBodies.get('chest')!, this.capePattern)
@@ -315,11 +328,20 @@ export class ClothLab {
       this.clothMesh = new THREE.Mesh(this.capeSurface.geometry, this.capeSurface.material)
     } else {
       const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3).setUsage(THREE.DynamicDrawUsage))
+      geometry.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array(positions), 3).setUsage(THREE.DynamicDrawUsage),
+      )
       geometry.setIndex(Array.from(this.cloth.boundary()))
-      this.clothMesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-        color: '#536dff', side: THREE.DoubleSide, roughness: .68, metalness: .02,
-      }))
+      this.clothMesh = new THREE.Mesh(
+        geometry,
+        new THREE.MeshStandardMaterial({
+          color: '#536dff',
+          side: THREE.DoubleSide,
+          roughness: 0.68,
+          metalness: 0.02,
+        }),
+      )
     }
     this.clothMesh.castShadow = true
     this.clothMesh.receiveShadow = true
@@ -334,20 +356,30 @@ export class ClothLab {
     const spacing = 2.7 / (COUNT - 1)
     const mass = cape ? CAPE_MASS : CLOTH_MASS
     const radius = cape ? 0.018 : 0.04
-    const material = cape ? fabricMaterial(this.settings.stiffness) : RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
+    const material = cape
+      ? fabricMaterial(this.settings.stiffness)
+      : RAPIER.SoftBodyMaterial.uniform(this.settings.stiffness, 1)
     const groups = !cape ? 0xffffffff : fastCape ? FAST_CAPE_COLLISION_GROUPS : CAPE_COLLISION_GROUPS
-    const desc = cape ? capeDescription(this.capePattern) : RAPIER.SoftBodyDesc.cloth(
-      vector(-1.35, 3.75, -1.35), vector(spacing, 0, 0), vector(0, 0, spacing), COUNT, COUNT,
+    const desc = cape
+      ? capeDescription(this.capePattern)
+      : RAPIER.SoftBodyDesc.cloth(
+          vector(-1.35, 3.75, -1.35),
+          vector(spacing, 0, 0),
+          vector(0, 0, spacing),
+          COUNT,
+          COUNT,
+        )
+    return this.world!.createSoftBody(
+      desc
+        .setMaterial(material)
+        .setParticleMass(mass / (COUNT * COUNT))
+        .setParticleRadius(radius)
+        .setSurfaceCollider(RAPIER.ColliderDesc.ball(radius).setFriction(0.85).setCollisionGroups(groups))
+        .setSelfContacts(!fastCape)
+        .setAdditionalPgsIterations(1)
+        .setLinearDamping(cape ? 0 : 1)
+        .setCanSleep(false),
     )
-    return this.world!.createSoftBody(desc
-      .setMaterial(material)
-      .setParticleMass(mass / (COUNT * COUNT))
-      .setParticleRadius(radius)
-      .setSurfaceCollider(RAPIER.ColliderDesc.ball(radius).setFriction(.85).setCollisionGroups(groups))
-      .setSelfContacts(!fastCape)
-      .setAdditionalPgsIterations(1)
-      .setLinearDamping(cape ? 0 : 1)
-      .setCanSleep(false))
   }
 
   private updateCapeCollision() {
@@ -389,6 +421,8 @@ export class ClothLab {
   }
 
   private trafficPlayer = new THREE.Vector3()
+  private oceanSurface = (point: THREE.Vector3Like) => this.city.oceanWaterHeight(point)
+  private localOceanSurface = (point: THREE.Vector3Like) => this.city.oceanSwimSurface(point)
 
   private step() {
     if (!this.world || !this.ragdoll) return
@@ -401,11 +435,14 @@ export class ClothLab {
     }
     this.destructionContacts.length = 0
     this.flightContacts.length = 0
-    this.ragdoll.setCollisionProtection(this.impactDestruction && this.settings.standing
-      && (this.impactDestructionRecovery || this.impactDestructionUntil !== null))
+    this.ragdoll.setCollisionProtection(
+      this.impactDestruction &&
+        this.settings.standing &&
+        (this.impactDestructionRecovery || this.impactDestructionUntil !== null),
+    )
     const destructiveContacts = this.recordDestructiveContact
     const wasRecovering = this.ragdoll.isRecovering
-    this.ragdoll.step(STEP, destructiveContacts, this.isDestructibleCollider)
+    this.ragdoll.step(STEP, destructiveContacts, this.isDestructibleCollider, this.oceanSurface, this.localOceanSurface)
     if (this.impactDestructionRecovery && !this.ragdoll.isRecovering && (wasRecovering || !this.ragdoll.isReleased)) {
       this.impactDestructionRecovery = false
       this.impactDestructionUntil = this.elapsed + 6
@@ -416,7 +453,7 @@ export class ClothLab {
     this.cloth?.resetForces(true)
     if (this.cloth && this.settings.wind > 0 && !this.capeMotion) {
       const wind = air / 3
-      const angle = this.settings.windDirection * Math.PI / 180
+      const angle = (this.settings.windDirection * Math.PI) / 180
       const force = wind * 0.08 * Math.sin(this.elapsed * 2.8)
       this.cloth.addForce(vector(Math.cos(angle) * force, 0, Math.sin(angle) * force), true)
     }
@@ -424,9 +461,18 @@ export class ClothLab {
     this.world.step()
     this.ragdoll.checkForImpact(destructiveContacts)
     this.city.destruction.afterPhysicsStep()
-    for (const contact of this.destructionContacts) this.city.destruction.queueContact(contact.collider, contact.point, contact.normal, contact.speed, this.ragdoll.protectedFloor)
-    for (const contact of this.flightContacts) this.city.destruction.queueFlightPath(contact.collider, contact.from, contact.to, contact.normal)
-    if (this.ragdoll.copyFlightSegment(this.flightFrom, this.flightTo)) this.city.destruction.continueFlightPath(this.flightFrom, this.flightTo)
+    for (const contact of this.destructionContacts)
+      this.city.destruction.queueContact(
+        contact.collider,
+        contact.point,
+        contact.normal,
+        contact.speed,
+        this.ragdoll.protectedFloor,
+      )
+    for (const contact of this.flightContacts)
+      this.city.destruction.queueFlightPath(contact.collider, contact.from, contact.to, contact.normal)
+    if (this.ragdoll.copyFlightSegment(this.flightFrom, this.flightTo))
+      this.city.destruction.continueFlightPath(this.flightFrom, this.flightTo)
     else this.city.destruction.endFlightPath()
     this.updateCapeCollision()
     this.capeMotion?.afterStep(STEP)
@@ -439,7 +485,13 @@ export class ClothLab {
     if (!this.cloth || !this.clothMesh) return
     if (this.capeSurface) {
       const time = Math.max(0, this.elapsed - STEP + alpha * STEP)
-      this.capeSurface.update(this.previousClothPositions, this.clothPositions, alpha, time, windAt(this.settings.wind, time))
+      this.capeSurface.update(
+        this.previousClothPositions,
+        this.clothPositions,
+        alpha,
+        time,
+        windAt(this.settings.wind, time),
+      )
       return
     }
     const attribute = this.clothMesh.geometry.getAttribute('position') as THREE.BufferAttribute
@@ -486,26 +538,52 @@ export class ClothLab {
     } else {
       this.ragdoll?.renderFocus(this.focus)
     }
+    this.updateTelemetry(time)
+    this.updateCamera(delta)
+    const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)
+    this.updateEffects(gameDelta, windTime)
+    this.renderScene(delta, windTime)
+    this.raf = this.settings.playing ? requestAnimationFrame(this.frame) : 0
+  }
+
+  private updateTelemetry(time: number) {
     if (this.settings.playing && this.ragdoll && time - this.telemetryTime > 100) {
       this.telemetryTime = time
-      this.onTelemetry({ state: this.ragdoll.flightState, altitude: this.ragdoll.altitude, speed: this.ragdoll.speed,
-        x: this.focus.x, z: this.focus.z, heading: this.controls.getAzimuthalAngle() + Math.PI,
-        laserCharge: this.laserCharge.level, laserCooling: this.laserCharge.isCooling, laserFiring: this.isFiringLaser })
+      this.onTelemetry({
+        state: this.ragdoll.flightState,
+        altitude: this.ragdoll.altitude,
+        speed: this.ragdoll.speed,
+        x: this.focus.x,
+        z: this.focus.z,
+        heading: this.controls.getAzimuthalAngle() + Math.PI,
+        laserCharge: this.laserCharge.level,
+        laserCooling: this.laserCharge.isCooling,
+        laserFiring: this.isFiringLaser,
+      })
     }
+  }
+
+  private updateCamera(delta: number) {
     if (this.settings.playing && this.cameraView === 'player' && this.ragdoll) {
       const interior = this.city.buildingAt(this.focus)
       const grounded = this.settings.standing && this.ragdoll.flightState === 'grounded'
       const nextZoom = interior ? CAMERA_INTERIOR_ZOOM : grounded ? CAMERA_GROUNDED_ZOOM : 1
       const zoom = THREE.MathUtils.damp(this.cameraZoom, nextZoom, 6, delta)
       if (Math.abs(zoom - this.cameraZoom) > 1e-4) {
-        this.camera.position.sub(this.controls.target).multiplyScalar(this.cameraZoom / zoom).add(this.controls.target)
+        this.camera.position
+          .sub(this.controls.target)
+          .multiplyScalar(this.cameraZoom / zoom)
+          .add(this.controls.target)
         this.cameraZoom = zoom
       }
       // Translate both the camera and its orbit target to the right shoulder.
       // The center ray stays aligned with the reticle while the hero sits left of it.
       this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
-      this.followOffset.copy(this.focus).addScaledVector(this.cameraRight, this.shoulderOffset())
-        .sub(this.controls.target).multiplyScalar(1 - Math.exp(-6 * delta))
+      this.followOffset
+        .copy(this.focus)
+        .addScaledVector(this.cameraRight, this.shoulderOffset())
+        .sub(this.controls.target)
+        .multiplyScalar(1 - Math.exp(-6 * delta))
       this.camera.position.add(this.followOffset)
       this.controls.target.add(this.followOffset)
     }
@@ -515,46 +593,76 @@ export class ClothLab {
     }
     if (this.settings.playing) this.controls.update(delta)
     this.keepCameraAboveGround()
-    if (this.settings.playing) this.city.updatePond(gameDelta,this.camera.position,
-      this.ragdoll?.parts,this.touchDevice || this.renderScale < .85)
-    const dustExposure = this.impactDust.render(this.camera)
     if (this.city.updateOcclusion(this.camera, this.focus, delta, this.cameraView === 'player')) this.invalidate()
-    const windTime = Math.max(0, this.elapsed - STEP + this.accumulator)
-    this.windEffect.update(windTime, this.focus,
-      windAt(this.settings.wind, windTime), this.settings.windDirection, this.cameraView === 'player')
+  }
+
+  private updateEffects(gameDelta: number, windTime: number) {
+    const ambientWind = windAt(this.settings.wind, windTime)
+    this.windEffect.update(windTime, this.focus, ambientWind, this.settings.windDirection, this.cameraView === 'player')
+    this.city.setWaterWeather(windTime, ambientWind, this.settings.windDirection, this.focus)
     const head = this.ragdoll?.parts.get('head')?.mesh
     this.heatVision.update(gameDelta, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
     this.pendingMouseShot = false
-    const blowing = this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
-      && (this.keys.has('KeyG') || this.touchBlow)
+    const blowing =
+      this.settings.playing &&
+      this.settings.standing &&
+      !this.ragdoll?.isReleased &&
+      !this.ragdoll?.isRecovering &&
+      (this.keys.has('KeyG') || this.touchBlow)
     if (blowing && head) {
-      this.camera.getWorldDirection(this.blowDirection).normalize()
-      this.blowOrigin.set(0, -.045, .18)
-      head.localToWorld(this.blowOrigin)
-      this.blowEffect.update(gameDelta, true, this.blowOrigin, this.blowDirection)
+      this.camera.getWorldDirection(this.breath.direction).normalize()
+      this.breath.origin.set(0, -0.045, 0.18)
+      head.localToWorld(this.breath.origin)
+      this.blowEffect.update(gameDelta, true, this.breath.origin, this.breath.direction)
       this.blowCooldown -= gameDelta
       if (this.blowCooldown <= 0) {
-        this.city.destruction.blow(this.blowOrigin, this.blowDirection, BLOW_RANGE, 80)
-        this.blowCooldown = .18
+        this.city.destruction.blow(this.breath.origin, this.breath.direction, BLOW_RANGE, 80)
+        this.blowCooldown = 0.18
       }
     } else {
       this.blowCooldown = 0
-      this.blowEffect.update(0, false, this.blowOrigin, this.blowDirection)
+      this.blowEffect.update(0, false, this.breath.origin, this.breath.direction)
     }
+    this.breath.update(gameDelta, !!(blowing && head))
+    if (this.settings.playing)
+      this.city.updatePond(
+        gameDelta,
+        this.camera.position,
+        this.ragdoll?.parts,
+        this.touchDevice || this.renderScale < 0.85,
+        this.ragdoll?.isSwimming,
+      )
+  }
+
+  private renderScene(delta: number, windTime: number) {
     const collapse = this.settings.playing ? this.city.destruction.collapseLevel(this.camera.position) : 0
-    this.audio.update(this.settings.playing && !document.hidden && document.hasFocus(),
-      this.heatVision.group.visible, this.heatVision.isHittingSurface,
-      !!this.ragdoll?.isAirborne, this.ragdoll?.speed ?? 0, collapse)
-    if (this.settings.playing || this.renderDirty) {
-      if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0, collapse)
-      else this.impactShake.clear()
-      this.impactFlash.update(this.cameraView === 'player' ? this.impactTime.scale : 1, this.impactTime.phase,
-        this.camera.aspect, dustExposure, windTime)
-      try { this.renderer.render(this.scene, this.camera) }
-      finally { this.impactShake.restore(this.camera) }
-      this.renderDirty = false
+    this.audio.update(
+      this.settings.playing && !document.hidden && document.hasFocus(),
+      this.heatVision.group.visible,
+      this.heatVision.isHittingSurface,
+      !!this.ragdoll?.isAirborne,
+      this.ragdoll?.speed ?? 0,
+      collapse,
+    )
+    if (this.settings.playing && this.ragdoll) this.waterSounds(this.ragdoll)
+    if (this.cameraView === 'player') this.impactShake.apply(this.camera, this.settings.playing ? delta : 0, collapse)
+    else this.impactShake.clear()
+    try {
+      // Cull and shade using the same view that Three.js renders, including shake.
+      this.camera.updateMatrixWorld()
+      const dustExposure = this.impactDust.render(this.camera)
+      this.impactFlash.update(
+        this.cameraView === 'player' ? this.impactTime.scale : 1,
+        this.impactTime.phase,
+        this.camera.aspect,
+        dustExposure,
+        windTime,
+      )
+      this.renderer.render(this.scene, this.camera)
+    } finally {
+      this.impactShake.restore(this.camera)
     }
-    this.raf = this.settings.playing ? requestAnimationFrame(this.frame) : 0
+    this.renderDirty = false
   }
 
   private invalidate = () => {
@@ -562,7 +670,35 @@ export class ClothLab {
     if (!this.raf && !this.disposed && !document.hidden) this.raf = requestAnimationFrame(this.frame)
   }
 
-  setMuted(muted: boolean) { this.audio.setMuted(muted) }
+  setMuted(muted: boolean) {
+    this.audio.setMuted(muted)
+  }
+
+  private waterSounds(hero: Ragdoll) {
+    // One entry per immersion, even if several limbs arrive in the same frame.
+    let wet = false,
+      speed = 0
+    for (const [id, part] of hero.parts) {
+      if (id !== 'pelvis' && id !== 'chest' && id !== 'head' && !id.endsWith('Foot') && !id.endsWith('Hand')) continue
+      if (!this.city.inWater(part.mesh.position)) continue
+      wet = true
+      if (!this.wet) speed = Math.max(speed, part.previousVelocity.length())
+    }
+    const distance = this.camera.position.distanceTo(this.focus)
+    if (wet && !this.wet) this.audio.water(speed, distance)
+    this.wet = wet
+    let swinging = 0
+    if (hero.flightState === 'grounded') {
+      for (let i = 0; i < hero.feet.length; i++) {
+        const foot = hero.feet[i]
+        if (foot.swinging) swinging |= 1 << i
+        if (this.swingingFeet & (1 << i) && foot.state === 'stance' && this.city.inWater(foot.position)) {
+          this.audio.water(hero.speed, distance, true, i ? 1 : -1)
+        }
+      }
+    }
+    this.swingingFeet = swinging
+  }
 
   private playImpact(point: THREE.Vector3Like, speed: number, debris = false) {
     this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
@@ -573,19 +709,23 @@ export class ClothLab {
     if (!this.ragdoll || this.ragdoll.isRecovering) return
     if (this.impactTime.hit(speed)) this.impactShake.hit(speed)
     // Count one crash across all limb contacts, including a flight through a wall.
-    if (speed < 8 || this.elapsed - this.lastWearTime < .38) return
+    if (speed < 8 || this.elapsed - this.lastWearTime < 0.38) return
     this.lastWearTime = this.elapsed
     if (this.suitWear < 100) {
       const previous = Math.ceil(this.suitWear / 20)
-      this.suitWear = Math.min(100, this.suitWear + Math.min(20, 5 + speed * .42))
+      this.suitWear = Math.min(100, this.suitWear + Math.min(20, 5 + speed * 0.42))
       const stage = Math.ceil(this.suitWear / 20)
       if (stage !== previous) this.ragdoll.appearance.setWear(stage)
     }
     if (!this.capeMotion || this.capeWear >= CapePattern.stages) return
     this.capeWear++
     const chest = this.ragdoll.parts.get('chest')!.body
-    this.capeStrike = .5 + new THREE.Vector3().copy(point).sub(chest.translation())
-      .applyQuaternion(new THREE.Quaternion().copy(chest.rotation()).invert()).x
+    this.capeStrike =
+      0.5 +
+      new THREE.Vector3()
+        .copy(point)
+        .sub(chest.translation())
+        .applyQuaternion(new THREE.Quaternion().copy(chest.rotation()).invert()).x
   }
 
   private onImpact = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
@@ -594,7 +734,17 @@ export class ClothLab {
     this.playImpact(point, speed)
   }
 
-  private onDebris = (point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number, width?: number) => {
+  private onDebris = (
+    point: THREE.Vector3Like,
+    normal: THREE.Vector3Like,
+    speed: number,
+    width?: number,
+    recoil = false,
+  ) => {
+    if (recoil) {
+      this.impactDust.burst(point, normal, speed, true)
+      return
+    }
     if (width) {
       this.impactDust.collapse(point, width, speed)
       this.impactShake.collapseHit(speed, this.camera.position.distanceTo(point))
@@ -604,13 +754,17 @@ export class ClothLab {
 
   private adaptResolution(frameDelta: number, delta: number) {
     // Ignore suspension/resize stalls; change resolution slowly to avoid oscillation.
-    if (frameDelta <= 0 || frameDelta > .15) return
+    if (frameDelta <= 0 || frameDelta > 0.15) return
     this.frameAverage = THREE.MathUtils.damp(this.frameAverage, frameDelta, 2, delta)
     this.qualityTime += delta
     if (this.qualityTime < 2) return
     this.qualityTime = 0
-    const next = THREE.MathUtils.clamp(this.renderScale + (this.frameAverage > .022 ? -.1 : this.frameAverage < .018 ? .05 : 0), .65, 1)
-    if (Math.abs(next - this.renderScale) < .001) return
+    const next = THREE.MathUtils.clamp(
+      this.renderScale + (this.frameAverage > 0.022 ? -0.1 : this.frameAverage < 0.018 ? 0.05 : 0),
+      0.65,
+      1,
+    )
+    if (Math.abs(next - this.renderScale) < 0.001) return
     this.renderScale = next
     // A resolution adjustment must preserve the player's zoom and orbit.
     this.setRenderResolution(Math.max(this.host.clientWidth, 1), Math.max(this.host.clientHeight, 1))
@@ -618,7 +772,9 @@ export class ClothLab {
 
   private setRenderResolution(width: number, height: number) {
     const maxPixels = this.touchDevice ? 1_300_000 : 3_000_000
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, Math.sqrt(maxPixels / (width * height))) * this.renderScale)
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, 1.5, Math.sqrt(maxPixels / (width * height))) * this.renderScale,
+    )
   }
 
   private resize = () => {
@@ -643,7 +799,7 @@ export class ClothLab {
     this.cameraView = view
     this.cameraZoom = 1
     // Distant map surfaces need more depth precision than the close character view.
-    this.camera.near = view === 'city' ? 3 : .1
+    this.camera.near = view === 'city' ? 3 : 0.1
     // Flush any remaining orbit damping before changing views.
     this.controls.enableDamping = false
     this.controls.update()
@@ -651,7 +807,7 @@ export class ClothLab {
     const shadow = this.keyLight.shadow
     shadow.camera.left = shadow.camera.bottom = -shadowExtent
     shadow.camera.right = shadow.camera.top = shadowExtent
-    shadow.normalBias = view === 'city' ? .16 : .035
+    shadow.normalBias = view === 'city' ? 0.16 : 0.035
     shadow.camera.far = view === 'city' ? CITY_WORLD_HALF * 2.4 : 220
     shadow.camera.updateProjectionMatrix()
     if (view === 'city') {
@@ -665,14 +821,17 @@ export class ClothLab {
     this.controls.mouseButtons.RIGHT = null
     if (view === 'city') {
       this.unlockPointer()
-      const distance = CITY_WORLD_HALF * 1.16 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.min(1, this.camera.aspect)
+      const distance =
+        (CITY_WORLD_HALF * 1.16) /
+        Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) /
+        Math.min(1, this.camera.aspect)
       this.camera.far = distance + CITY_WORLD_HALF * 3
-      this.fog.near = distance + CITY_WORLD_HALF * .5
+      this.fog.near = distance + CITY_WORLD_HALF * 0.5
       this.fog.far = this.camera.far
       this.controls.target.set(0, 0, 0)
-      this.camera.position.set(0, distance * .94, distance * .342)
+      this.camera.position.set(0, distance * 0.94, distance * 0.342)
       this.controls.minDistance = 30
-      this.controls.maxDistance = distance + CITY_WORLD_HALF * .4
+      this.controls.maxDistance = distance + CITY_WORLD_HALF * 0.4
     } else {
       this.camera.far = 1600
       this.fog.near = 450
@@ -681,7 +840,9 @@ export class ClothLab {
       this.controls.target.copy(this.focus)
       const grounded = this.settings.standing && this.ragdoll?.flightState === 'grounded'
       if (grounded) this.cameraZoom = CAMERA_GROUNDED_ZOOM
-      this.lookOffset.set(0, grounded ? 2.2 : 2.8, -9.5).divideScalar(CAMERA_DEFAULT_ZOOM * this.cameraZoom)
+      this.lookOffset
+        .set(0, grounded ? 2.2 : 2.8, -9.5)
+        .divideScalar(CAMERA_DEFAULT_ZOOM * this.cameraZoom)
         .applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.ragdoll?.viewHeading ?? 0)
       this.camera.position.copy(this.focus).add(this.lookOffset)
       this.cameraRight.crossVectors(THREE.Object3D.DEFAULT_UP, this.lookOffset).normalize()
@@ -710,9 +871,9 @@ export class ClothLab {
   setNight(night: boolean) {
     this.city.setNight(night)
     this.ambient.color.set(night ? '#8cadd6' : DAY_AMBIENT)
-    this.ambient.intensity = night ? .85 : 1.6
+    this.ambient.intensity = night ? 0.85 : 1.6
     this.keyLight.color.set(night ? '#9cb7df' : DAY_SUN)
-    this.keyLight.intensity = night ? .8 : 3
+    this.keyLight.intensity = night ? 0.8 : 3
     const sky = night ? '#142b40' : DAY_SKY
     this.sky.set(sky)
     this.fog.color.set(sky)
@@ -720,13 +881,24 @@ export class ClothLab {
   }
 
   setTouchDirection(direction: MovementDirection, pressed: boolean) {
-    if (pressed && this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering) {
+    if (
+      pressed &&
+      this.settings.playing &&
+      this.settings.standing &&
+      !this.ragdoll?.isReleased &&
+      !this.ragdoll?.isRecovering
+    ) {
       this.touchDirections.add(direction)
     } else this.touchDirections.delete(direction)
   }
 
   setTouchFlight(pressed: boolean) {
-    this.touchFlight = pressed && this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
+    this.touchFlight =
+      pressed &&
+      this.settings.playing &&
+      this.settings.standing &&
+      !this.ragdoll?.isReleased &&
+      !this.ragdoll?.isRecovering
   }
 
   setTouchRunning(pressed: boolean) {
@@ -742,13 +914,23 @@ export class ClothLab {
   }
 
   private get isFiringLaser() {
-    return this.settings.playing && this.settings.standing
-      && !this.laserCharge.isCooling && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
-      && (this.keys.has('KeyF') || this.touchLaser || this.mouseLaser || this.pendingMouseShot)
+    return (
+      this.settings.playing &&
+      this.settings.standing &&
+      !this.laserCharge.isCooling &&
+      !this.ragdoll?.isReleased &&
+      !this.ragdoll?.isRecovering &&
+      (this.keys.has('KeyF') || this.touchLaser || this.mouseLaser || this.pendingMouseShot)
+    )
   }
 
   setTouchBlow(pressed: boolean) {
-    this.touchBlow = pressed && this.settings.playing && this.settings.standing && !this.ragdoll?.isReleased && !this.ragdoll?.isRecovering
+    this.touchBlow =
+      pressed &&
+      this.settings.playing &&
+      this.settings.standing &&
+      !this.ragdoll?.isReleased &&
+      !this.ragdoll?.isRecovering
   }
 
   toggleRelease() {
@@ -758,7 +940,7 @@ export class ClothLab {
       this.impactDestruction = true
       this.impactDestructionUntil = null
       this.impactDestructionRecovery = true
-      this.ragdoll.regainControl(true)
+      this.ragdoll.regainControl(true, this.oceanSurface(this.ragdoll.parts.get('pelvis')!.body.translation()))
     } else if (this.ragdoll) {
       this.impactDestruction = false
       this.impactDestructionUntil = null
@@ -767,12 +949,17 @@ export class ClothLab {
     }
   }
 
-  private recordDestructiveContact = (collider: RAPIER.Collider, point: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
+  private recordDestructiveContact = (
+    collider: RAPIER.Collider,
+    point: THREE.Vector3Like,
+    normal: THREE.Vector3Like,
+    speed: number,
+  ) => {
     const owner = this.city.destruction.ownerOf(collider)
     if (!owner || !this.settings.standing) return
     const floor = this.ragdoll?.protectedFloor
     // Reject floor seams before a stronger boot hit can replace a wall hit.
-    if (floor !== undefined && point.y <= floor + .001) return
+    if (floor !== undefined && point.y <= floor + 0.001) return
     if (owner.kind === 'building') {
       if (this.ragdoll?.isBreakingFlight) return
       const clearing = this.impactDestruction && !this.ragdoll?.isReleased
@@ -781,8 +968,11 @@ export class ClothLab {
     this.reactToImpact(speed, point)
     // Keep the strongest limb on each contact patch. Never edit the Rapier
     // world from inside a query or contact callback.
-    const existing = this.destructionContacts.find(contact => this.city.destruction.ownerOf(contact.collider) === owner
-      && (speed >= HARD_IMPACT || contact.point.distanceToSquared(point) < .25))
+    const existing = this.destructionContacts.find(
+      contact =>
+        this.city.destruction.ownerOf(contact.collider) === owner &&
+        (speed >= HARD_IMPACT || contact.point.distanceToSquared(point) < 0.25),
+    )
     if (existing) {
       if (speed > existing.speed) {
         existing.point.copy(point)
@@ -792,7 +982,12 @@ export class ClothLab {
       }
       return
     }
-    this.destructionContacts.push({ collider, point: new THREE.Vector3().copy(point), normal: new THREE.Vector3().copy(normal), speed })
+    this.destructionContacts.push({
+      collider,
+      point: new THREE.Vector3().copy(point),
+      normal: new THREE.Vector3().copy(normal),
+      speed,
+    })
   }
 
   private canBreakPropWithoutFalling = (collider: RAPIER.Collider, speed: number) => {
@@ -809,12 +1004,25 @@ export class ClothLab {
     return owner?.kind === 'building' ? owner : undefined
   }
 
-  private recordFlightContact = (collider: RAPIER.Collider, from: THREE.Vector3Like, to: THREE.Vector3Like, normal: THREE.Vector3Like, speed: number) => {
-    this.flightContacts.push({ collider, from: new THREE.Vector3().copy(from), to: new THREE.Vector3().copy(to), normal: new THREE.Vector3().copy(normal) })
+  private recordFlightContact = (
+    collider: RAPIER.Collider,
+    from: THREE.Vector3Like,
+    to: THREE.Vector3Like,
+    normal: THREE.Vector3Like,
+    speed: number,
+  ) => {
+    this.flightContacts.push({
+      collider,
+      from: new THREE.Vector3().copy(from),
+      to: new THREE.Vector3().copy(to),
+      normal: new THREE.Vector3().copy(normal),
+    })
     this.reactToImpact(speed, from)
   }
 
-  focusGame() { this.renderer.domElement.focus({ preventScroll: true }) }
+  focusGame() {
+    this.renderer.domElement.focus({ preventScroll: true })
+  }
 
   private clearMovement = () => {
     this.audio.stop()
@@ -851,7 +1059,8 @@ export class ClothLab {
   private onKeyDown = (event: KeyboardEvent) => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return
     const target = event.target
-    if (target instanceof HTMLElement && target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return
+    if (target instanceof HTMLElement && target.closest('input, textarea, select, button, a, [contenteditable="true"]'))
+      return
     if (!this.settings.playing || !this.settings.standing) return
     if (event.code === 'Space' && event.repeat) {
       event.preventDefault()
@@ -864,7 +1073,15 @@ export class ClothLab {
       return
     }
     if (this.ragdoll?.isReleased || this.ragdoll?.isRecovering) return
-    if (MOVEMENT_KEYS.has(event.code) || event.code === 'Space' || event.code === 'KeyC' || event.code === 'KeyF' || event.code === 'KeyG' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+    if (
+      MOVEMENT_KEYS.has(event.code) ||
+      event.code === 'Space' ||
+      event.code === 'KeyC' ||
+      event.code === 'KeyF' ||
+      event.code === 'KeyG' ||
+      event.code === 'ShiftLeft' ||
+      event.code === 'ShiftRight'
+    ) {
       this.keys.add(event.code)
       event.preventDefault()
     }
@@ -875,25 +1092,45 @@ export class ClothLab {
   }
 
   private updateMovement() {
-    const forward = Number(this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchDirections.has('forward'))
-      - Number(this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchDirections.has('backward'))
-    const right = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirections.has('right'))
-      - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirections.has('left'))
+    const forward =
+      Number(this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchDirections.has('forward')) -
+      Number(this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchDirections.has('backward'))
+    const right =
+      Number(this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirections.has('right')) -
+      Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirections.has('left'))
     this.camera.getWorldDirection(this.movementForward)
-    this.ragdoll!.setFlightAim(this.movementForward, forward, this.isFiringLaser || this.keys.has('KeyG') || this.touchBlow)
+    this.ragdoll!.setFlightAim(
+      this.movementForward,
+      forward,
+      this.isFiringLaser || this.keys.has('KeyG') || this.touchBlow,
+    )
     this.ragdoll!.setBlowing(this.keys.has('KeyG') || this.touchBlow)
     const ascent = this.keys.has('Space') || this.touchFlight
     const airborne = this.ragdoll!.isAirborne || ascent
     if (!airborne) this.movementForward.y = 0
     this.movementForward.normalize()
     this.movementRight.crossVectors(this.movementForward, THREE.Object3D.DEFAULT_UP).normalize()
-    this.movement.copy(this.movementForward).multiplyScalar(forward).addScaledVector(this.movementRight, right).clampLength(0, 1)
+    this.movement
+      .copy(this.movementForward)
+      .multiplyScalar(forward)
+      .addScaledVector(this.movementRight, right)
+      .clampLength(0, 1)
     if (!this.settings.standing) this.movement.set(0, 0, 0)
     this.ragdoll!.controlFocus(this.focus)
-    this.ragdoll!.setFlight(ascent,
-      0, right, this.city.groundHeightAt(this.focus), this.keys.has('KeyC') || this.touchDescending)
-    this.ragdoll!.setMovement(this.movement.x, this.movement.z,
-      this.settings.gait === 'run' || this.touchRunning || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'), this.settings.sitting, this.movement.y)
+    this.ragdoll!.setFlight(
+      ascent,
+      0,
+      right,
+      this.city.groundHeightAt(this.focus),
+      this.keys.has('KeyC') || this.touchDescending,
+    )
+    this.ragdoll!.setMovement(
+      this.movement.x,
+      this.movement.z,
+      this.settings.gait === 'run' || this.touchRunning || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+      this.settings.sitting && !this.ragdoll!.isSwimming,
+      this.movement.y,
+    )
   }
 
   lockPointer = () => {
@@ -901,7 +1138,11 @@ export class ClothLab {
     if (this.cameraView !== 'player' || !this.settings.playing || document.pointerLockElement === canvas) return
     this.focusGame()
     // Pointer lock requires a user gesture; rejected requests can be retried by clicking the scene.
-    try { canvas.requestPointerLock()?.catch(() => {}) } catch { /* Unsupported or denied by the browser. */ }
+    try {
+      canvas.requestPointerLock()?.catch(() => {})
+    } catch {
+      /* Unsupported or denied by the browser. */
+    }
   }
 
   private unlockPointer() {
@@ -946,8 +1187,13 @@ export class ClothLab {
   }
 
   private onMouseMove = (event: MouseEvent) => {
-    if (document.pointerLockElement !== this.renderer.domElement || !this.settings.playing || this.cameraView !== 'player') return
-    const sensitivity = Math.PI * 2 * CAMERA_ROTATE_SPEED / Math.max(this.renderer.domElement.clientHeight, 1)
+    if (
+      document.pointerLockElement !== this.renderer.domElement ||
+      !this.settings.playing ||
+      this.cameraView !== 'player'
+    )
+      return
+    const sensitivity = (Math.PI * 2 * CAMERA_ROTATE_SPEED) / Math.max(this.renderer.domElement.clientHeight, 1)
     this.pendingLook.x -= event.movementX * sensitivity
     this.pendingLook.y -= event.movementY * sensitivity
   }
@@ -957,11 +1203,14 @@ export class ClothLab {
     this.lookOffset.copy(this.camera.position).sub(this.controls.target)
     this.lookAngles.setFromVector3(this.lookOffset)
     // Discard overshoot at the poles so reversing direction responds immediately.
-    this.pendingLook.y = THREE.MathUtils.clamp(this.pendingLook.y,
-      this.controls.minPolarAngle - this.lookAngles.phi, this.controls.maxPolarAngle - this.lookAngles.phi)
+    this.pendingLook.y = THREE.MathUtils.clamp(
+      this.pendingLook.y,
+      this.controls.minPolarAngle - this.lookAngles.phi,
+      this.controls.maxPolarAngle - this.lookAngles.phi,
+    )
     const angle = this.pendingLook.length()
     if (!angle) return
-    const fraction = angle < 1e-5 ? 1 : Math.min(1 - Math.exp(-36 * dt), 12 * dt / angle)
+    const fraction = angle < 1e-5 ? 1 : Math.min(1 - Math.exp(-36 * dt), (12 * dt) / angle)
     this.lookAngles.theta += this.pendingLook.x * fraction
     this.lookAngles.phi += this.pendingLook.y * fraction
     this.pendingLook.multiplyScalar(1 - fraction)
@@ -1005,10 +1254,11 @@ export class ClothLab {
     this.city.dispose()
     const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
-    this.scene.traverse((object) => {
+    this.scene.traverse(object => {
       if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points) {
         geometries.add(object.geometry)
-        for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material)
+        for (const material of Array.isArray(object.material) ? object.material : [object.material])
+          materials.add(material)
       }
       if (object instanceof THREE.InstancedMesh) object.dispose()
       if (object instanceof THREE.DirectionalLight) object.shadow.dispose()

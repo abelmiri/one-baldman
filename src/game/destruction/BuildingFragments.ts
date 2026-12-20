@@ -3,8 +3,8 @@ import { clipSolid, connectedGroups, type LaserSolid, type SolidConnections } fr
 
 export const MAX_BUILDING_FRAGMENTS = 80
 const NEAR_SIZE = 3
-const DISTANCE_SCALE = .6
-const FRACTURE_GAP = .025
+const DISTANCE_SCALE = 0.6
+const FRACTURE_GAP = 0.025
 
 type Fragment = { cells: LaserSolid[]; axis: 'x' | 'y' | 'z'; midpoint: number; priority: number }
 
@@ -19,11 +19,17 @@ function describe(cells: LaserSolid[], impacts: readonly THREE.Vector3[], nearSi
     distance = Infinity
     for (const point of impacts) distance = Math.min(distance, box.distanceToPoint(point))
   }
-  return { cells, axis, midpoint: (box.min[axis] + box.max[axis]) / 2, priority: span / (nearSize + distance * DISTANCE_SCALE) }
+  return {
+    cells,
+    axis,
+    midpoint: (box.min[axis] + box.max[axis]) / 2,
+    priority: span / (nearSize + distance * DISTANCE_SCALE),
+  }
 }
 
 function split({ cells, axis, midpoint }: Fragment) {
-  const left: LaserSolid[] = [], right: LaserSolid[] = []
+  const left: LaserSolid[] = [],
+    right: LaserSolid[] = []
   const normal = new THREE.Vector3()
   normal[axis] = 1
   const lower = new THREE.Plane(normal, -midpoint + FRACTURE_GAP / 2)
@@ -32,7 +38,8 @@ function split({ cells, axis, midpoint }: Fragment) {
     if (cell.bounds.max[axis] <= midpoint) left.push(cell)
     else if (cell.bounds.min[axis] >= midpoint) right.push(cell)
     else {
-      const a = clipSolid(cell, lower), b = clipSolid(cell, upper)
+      const a = clipSolid(cell, lower),
+        b = clipSolid(cell, upper)
       // Thin trim should survive a split even if all of it lies inside the gap.
       if (a) left.push(a)
       if (b) right.push(b)
@@ -43,11 +50,17 @@ function split({ cells, axis, midpoint }: Fragment) {
 }
 
 /** Spend the fragment budget where the material is close to an impact. */
-export function splitBuildingDebris(groups: LaserSolid[][], impacts: readonly THREE.Vector3[], limit: number, nearSize = NEAR_SIZE) {
+export function splitBuildingDebris(
+  groups: LaserSolid[][],
+  impacts: readonly THREE.Vector3[],
+  limit: number,
+  nearSize = NEAR_SIZE,
+) {
   if (groups.length === 0) return groups
   const fragments = (groups.length > limit ? [groups.flat()] : groups).map(cells => describe(cells, impacts, nearSize))
   while (fragments.length < limit) {
-    let next = -1, priority = 1
+    let next = -1,
+      priority = 1
     for (const [index, fragment] of fragments.entries()) {
       if (fragment.priority <= priority) continue
       next = index
@@ -61,8 +74,14 @@ export function splitBuildingDebris(groups: LaserSolid[][], impacts: readonly TH
   return fragments.map(fragment => fragment.cells)
 }
 
-export function buildingFragments(groups: LaserSolid[][], impacts: readonly THREE.Vector3[], limit: number, moving: boolean) {
-  if (groups.length < 2 && (moving || !groups.length || groups[0].some(cell => cell.bounds.min.y <= .08))) return groups
+export function buildingFragments(
+  groups: LaserSolid[][],
+  impacts: readonly THREE.Vector3[],
+  limit: number,
+  moving: boolean,
+) {
+  if (groups.length < 2 && (moving || !groups.length || groups[0].some(cell => cell.bounds.min.y <= 0.08)))
+    return groups
   if (moving) {
     // Recutting a moving piece keeps its actual connected components.
     if (groups.length <= limit) return groups
@@ -72,7 +91,7 @@ export function buildingFragments(groups: LaserSolid[][], impacts: readonly THRE
   const grounded: LaserSolid[] = []
   const falling: LaserSolid[][] = []
   for (const cells of groups) {
-    if (cells.some(cell => cell.bounds.min.y <= .08)) grounded.push(...cells)
+    if (cells.some(cell => cell.bounds.min.y <= 0.08)) grounded.push(...cells)
     else falling.push(cells)
   }
   if (!grounded.length) return splitBuildingDebris(falling, impacts, limit)

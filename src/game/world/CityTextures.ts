@@ -3,24 +3,36 @@ import atlasUrl from '../../assets/city-surfaces.webp'
 
 export type CitySurface = 'asphalt' | 'grass' | 'paving' | 'plaster'
 const SURFACES: Record<CitySurface, [number, number, number]> = {
-  asphalt: [0, 1 / 3, .65], grass: [1, 1 / 1.4, .85],
-  paving: [2, 1 / 3, .9], plaster: [3, 1 / 2, .45],
+  asphalt: [0, 1 / 3, 0.65],
+  grass: [1, 1 / 1.4, 0.85],
+  paving: [2, 1 / 3, 0.9],
+  plaster: [3, 1 / 2, 0.45],
 }
 
 /** Four CC0 surfaces, one sampler, and the same spatial instance batches. */
 export class CityTextures {
-  readonly material = new THREE.MeshStandardMaterial({ roughness: .9, metalness: .02 })
+  readonly material = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.02 })
   private atlas: THREE.Texture
   private materials = new Map<string, THREE.MeshStandardMaterial>()
   private disposed = false
   private ready = { value: 0 }
 
   constructor(anisotropy: number, invalidate: () => void) {
-    this.atlas = new THREE.TextureLoader().load(atlasUrl, texture => {
-      if (this.disposed) { texture.dispose(); return }
-      this.ready.value = 1
-      invalidate()
-    }, undefined, () => { /* Keep the original palette if loading fails. */ })
+    this.atlas = new THREE.TextureLoader().load(
+      atlasUrl,
+      texture => {
+        if (this.disposed) {
+          texture.dispose()
+          return
+        }
+        this.ready.value = 1
+        invalidate()
+      },
+      undefined,
+      () => {
+        /* Keep the original palette if loading fails. */
+      },
+    )
     this.atlas.name = 'ambientCG city surface atlas'
     this.atlas.colorSpace = THREE.SRGBColorSpace
     this.atlas.flipY = false
@@ -29,12 +41,19 @@ export class CityTextures {
     this.material.onBeforeCompile = shader => {
       shader.uniforms.cityAtlas = { value: this.atlas }
       shader.uniforms.cityAtlasReady = this.ready
-      shader.vertexShader = shader.vertexShader.replace('#include <common>', `
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `
         #include <common>
         attribute vec3 citySurface;
         varying vec2 vCityUv;
         varying vec2 vCitySurface;
-      `).replace('#include <begin_vertex>', `
+      `,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `
         #include <begin_vertex>
         vec3 cityPosition = position;
         #ifdef USE_INSTANCING
@@ -45,14 +64,22 @@ export class CityTextures {
         vCityUv = (cityNormal.y > .5 ? cityPosition.xz :
           (cityNormal.x > .5 ? cityPosition.zy : cityPosition.xy)) * citySurface.y;
         vCitySurface = citySurface.xz;
-      `)
-      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `
+      `,
+        )
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `
         #include <common>
         uniform sampler2D cityAtlas;
         uniform float cityAtlasReady;
         varying vec2 vCityUv;
         varying vec2 vCitySurface;
-      `).replace('#include <map_fragment>', `
+      `,
+        )
+        .replace(
+          '#include <map_fragment>',
+          `
         #include <map_fragment>
         if (vCitySurface.y > 0.0 && cityAtlasReady > 0.0) {
           vec2 tile = vec2(mod(vCitySurface.x, 2.0), floor(vCitySurface.x / 2.0));
@@ -68,7 +95,8 @@ export class CityTextures {
             diffuseColor.rgb *= mix(vec3(1.0), grain * 2.0, vCitySurface.y * detail);
           }
         }
-      `)
+      `,
+        )
     }
     this.material.customProgramCacheKey = () => 'city-surfaces-v1'
   }

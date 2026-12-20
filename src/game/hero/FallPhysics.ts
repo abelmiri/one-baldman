@@ -22,7 +22,11 @@ export class FallPhysics {
   supported = false
   strength = 0
 
-  constructor(private world: RAPIER.World, links: Link[], private chest: RAPIER.RigidBody) {
+  constructor(
+    private world: RAPIER.World,
+    links: Link[],
+    private chest: RAPIER.RigidBody,
+  ) {
     for (const link of links) this.connect(link)
   }
 
@@ -31,22 +35,33 @@ export class FallPhysics {
     const id: string = child.mesh.userData.partId
     const sign = id.startsWith('left') ? 1 : -1
     if (link.axis) {
-      const joint = this.world.createImpulseJoint(RAPIER.JointData.revolute(anchor1, anchor2, link.axis),
-        parent.body, child.body, true) as RAPIER.RevoluteImpulseJoint
+      const joint = this.world.createImpulseJoint(
+        RAPIER.JointData.revolute(anchor1, anchor2, link.axis),
+        parent.body,
+        child.body,
+        true,
+      ) as RAPIER.RevoluteImpulseJoint
       joint.setContactsEnabled(false)
       joint.setLimits(...link.limits)
       joint.configureMotorModel(RAPIER.MotorModel.AccelerationBased)
-      const flexion = id.endsWith('Forearm') ? -2.25 : id.endsWith('Shin') ? 1.08 : -.18
-      this.drives.push({ joint, pose: (strength, side) => {
-        const curl = strength * (1 + sign * side * .06)
-        joint.configureMotorPosition(flexion * curl, 950 * strength, 42 * strength)
-        joint.setMotorMaxForce(65 * strength)
-      } })
+      const flexion = id.endsWith('Forearm') ? -2.25 : id.endsWith('Shin') ? 1.08 : -0.18
+      this.drives.push({
+        joint,
+        pose: (strength, side) => {
+          const curl = strength * (1 + sign * side * 0.06)
+          joint.configureMotorPosition(flexion * curl, 950 * strength, 42 * strength)
+          joint.setMotorMaxForce(65 * strength)
+        },
+      })
       return
     }
 
-    const binding = this.world.createImpulseJoint(RAPIER.JointData.spherical(anchor1, anchor2),
-      parent.body, child.body, true)
+    const binding = this.world.createImpulseJoint(
+      RAPIER.JointData.spherical(anchor1, anchor2),
+      parent.body,
+      child.body,
+      true,
+    )
     binding.setContactsEnabled(false)
     const raw = this.world.impulseJoints.raw
     const joint = new RAPIER.SphericalImpulseJoint(raw, this.world.bodies, binding.handle)
@@ -57,24 +72,38 @@ export class FallPhysics {
     })
     const shoulder = id.endsWith('Shoulder')
     const hip = id.endsWith('Thigh')
-    const flex = shoulder ? -1.78 : hip ? -.58 : id === 'head' ? .35 : id === 'chest' || id === 'abdomen' ? .19 : .06
+    const flex = shoulder
+      ? -1.78
+      : hip
+        ? -0.58
+        : id === 'head'
+          ? 0.35
+          : id === 'chest' || id === 'abdomen'
+            ? 0.19
+            : 0.06
     const target = new THREE.Quaternion()
     const angles = new THREE.Euler()
-    this.drives.push({ joint, pose: (strength, side) => {
-      angles.set(flex * strength * (1 + (hip || shoulder ? sign * side * .1 : 0)),
-        shoulder ? -sign * .80 * strength : 0, shoulder ? -sign * .85 * strength : hip ? .1 * sign * strength : 0)
-      target.setFromEuler(angles)
-      for (let i = 0; i < 3; i++) {
-        // Angular coordinates in Rapier are 2 asin(q_i) in the parent frame.
-        const position = 2 * Math.asin(i === 0 ? target.x : i === 1 ? target.y : target.z)
-        joint.configureMotorPosition(axes[i], position, 1100 * strength, 48 * strength)
-        joint.setMotorMaxForce(axes[i], 90 * strength)
-      }
-    } })
+    this.drives.push({
+      joint,
+      pose: (strength, side) => {
+        angles.set(
+          flex * strength * (1 + (hip || shoulder ? sign * side * 0.1 : 0)),
+          shoulder ? -sign * 0.8 * strength : 0,
+          shoulder ? -sign * 0.85 * strength : hip ? 0.1 * sign * strength : 0,
+        )
+        target.setFromEuler(angles)
+        for (let i = 0; i < 3; i++) {
+          // Angular coordinates in Rapier are 2 asin(q_i) in the parent frame.
+          const position = 2 * Math.asin(i === 0 ? target.x : i === 1 ? target.y : target.z)
+          joint.configureMotorPosition(axes[i], position, 1100 * strength, 48 * strength)
+          joint.setMotorMaxForce(axes[i], 90 * strength)
+        }
+      },
+    })
   }
 
   brace(normal: THREE.Vector3Like, speed: number) {
-    this.hold = Math.max(this.hold, THREE.MathUtils.clamp(speed / 18, .28, .72))
+    this.hold = Math.max(this.hold, THREE.MathUtils.clamp(speed / 18, 0.28, 0.72))
     this.inverse.copy(this.chest.rotation()).invert()
     this.side = -this.velocity.copy(normal).applyQuaternion(this.inverse).x
   }
@@ -83,18 +112,26 @@ export class FallPhysics {
     this.hold = Math.max(0, this.hold - dt)
     const velocity = this.velocity.copy(this.chest.linvel())
     const speed = velocity.length()
-    const falling = !this.supported && velocity.y < -.9
+    const falling = !this.supported && velocity.y < -0.9
     if (speed > 2) {
       this.ray.origin = this.chest.translation()
       this.ray.dir = velocity.divideScalar(speed)
-      const hit = this.world.castRayAndGetNormal(this.ray, .32 + speed * .27, true,
-        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, filter)
-      if (hit && this.velocity.dot(hit.normal) < -.2) this.brace(hit.normal, speed)
+      const hit = this.world.castRayAndGetNormal(
+        this.ray,
+        0.32 + speed * 0.27,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        undefined,
+        undefined,
+        filter,
+      )
+      if (hit && this.velocity.dot(hit.normal) < -0.2) this.brace(hit.normal, speed)
     }
-    const target = this.hold > 0 ? 1 : falling ? .94 : 0
+    const target = this.hold > 0 ? 1 : falling ? 0.94 : 0
     if (!target && !this.strength) return
     this.strength = THREE.MathUtils.damp(this.strength, target, target ? 15 : 4, dt)
-    if (this.strength < .01) this.strength = 0
+    if (this.strength < 0.01) this.strength = 0
     for (const drive of this.drives) drive.pose(this.strength, this.side)
   }
 

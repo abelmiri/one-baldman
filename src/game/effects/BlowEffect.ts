@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 
 export const BLOW_RANGE = 90
+const FORWARD = new THREE.Vector3(0, 0, 1)
 
 /** A pulsing, widening stream of air projected from the character's mouth. */
 export class BlowEffect {
@@ -11,12 +12,13 @@ export class BlowEffect {
     const positions: number[] = []
     const uvs: number[] = []
     const indices: number[] = []
-    const rings = 20, sides = 24
+    const rings = 20,
+      sides = 24
     for (let ring = 0; ring <= rings; ring++) {
       const t = ring / rings
-      const radius = .12 + t * 10
+      const radius = 0.12 + t * 10
       for (let side = 0; side <= sides; side++) {
-        const angle = side / sides * Math.PI * 2
+        const angle = (side / sides) * Math.PI * 2
         positions.push(Math.cos(angle) * radius, Math.sin(angle) * radius, t * BLOW_RANGE)
         uvs.push(side / sides, t)
         if (ring < rings && side < sides) {
@@ -43,7 +45,10 @@ export class BlowEffect {
           vec3 color = mix(vec3(.30, .78, 1.), vec3(.91, .98, 1.), wave * .65);
           gl_FragColor = vec4(color, alpha);
         }`,
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
     })
     const stream = new THREE.Mesh(geometry, this.material)
     stream.name = 'super-breath-stream'
@@ -59,7 +64,7 @@ export class BlowEffect {
     if (!active) return
     this.material.uniforms.time.value += dt
     this.group.position.copy(origin)
-    this.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction)
+    this.group.quaternion.setFromUnitVectors(FORWARD, direction)
   }
 
   dispose() {
@@ -70,3 +75,40 @@ export class BlowEffect {
     this.material.dispose()
   }
 }
+
+// World-space air stream shared by the dust and water materials.
+export class BreathField {
+  readonly origin = new THREE.Vector3()
+  readonly direction = new THREE.Vector3()
+  readonly uniforms = {
+    breathOrigin: { value: this.origin },
+    breathAxis: { value: this.direction },
+    breathStrength: { value: 0 },
+  }
+  active = false
+
+  update(dt: number, active: boolean) {
+    this.active = active
+    const strength = this.uniforms.breathStrength
+    strength.value = THREE.MathUtils.damp(strength.value, active ? 1 : 0, active ? 15 : 2, dt)
+    if (strength.value < 0.001) strength.value = 0
+  }
+
+  reset() {
+    this.active = false
+    this.uniforms.breathStrength.value = 0
+  }
+}
+
+export const breathShader = /* glsl */ `
+  uniform vec3 breathOrigin, breathAxis;
+  uniform float breathStrength;
+  float breathAt(vec3 point, out vec3 radial) {
+    vec3 offset = point - breathOrigin;
+    float along = dot(offset, breathAxis);
+    radial = offset - along * breathAxis;
+    if (along < 0. || along >= ${BLOW_RANGE}.0) return 0.;
+    float radius = 1.2 + along / 9.;
+    return breathStrength * (1. - smoothstep(.12, 1., length(radial) / radius));
+  }
+`

@@ -4,11 +4,14 @@ import { eyeOrigin } from '../hero/Portrait'
 import type { LaserDestruction } from '../destruction/LaserDestruction'
 
 const RANGE = 250
-const MARK_SPACING = .55
+const MARK_SPACING = 0.55
 const QUERY_INTERVAL = 1 / 30
 const isScenery = (collider: RAPIER.Collider) => !!((collider.collisionGroups() >>> 16) & 1)
 type BeamImpact = {
-  collider: RAPIER.Collider; point: THREE.Vector3; direction: THREE.Vector3; normal: THREE.Vector3
+  collider: RAPIER.Collider
+  point: THREE.Vector3
+  direction: THREE.Vector3
+  normal: THREE.Vector3
   head: THREE.Vector3
 }
 
@@ -36,22 +39,32 @@ export class HeatVision {
   constructor(scene: THREE.Scene) {
     this.group.name = 'heat-vision'
     this.group.visible = false
-    const glow = new THREE.MeshBasicMaterial({ color: '#ff172b', transparent: true,
-      opacity: .25, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+    const glow = new THREE.MeshBasicMaterial({
+      color: '#ff172b',
+      transparent: true,
+      opacity: 0.25,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    })
     const core = new THREE.MeshBasicMaterial({ color: '#fff2cf', toneMapped: false })
     const red = new THREE.MeshBasicMaterial({ color: '#ff2436', toneMapped: false })
     const beamGeometry = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true)
     const sphere = new THREE.SphereGeometry(1, 12, 8)
     for (let i = 0; i < 2; i++) {
       const beam = new THREE.Group()
-      for (const [radius, mat] of [[.005, core], [.014, red], [.045, glow]] as const) {
+      for (const [radius, mat] of [
+        [0.005, core],
+        [0.014, red],
+        [0.045, glow],
+      ] as const) {
         const mesh = new THREE.Mesh(beamGeometry, mat)
         mesh.scale.set(radius, 1, radius)
         mesh.renderOrder = 3
         beam.add(mesh)
       }
       const eye = new THREE.Mesh(sphere, red)
-      eye.scale.set(.026, .021, .024)
+      eye.scale.set(0.026, 0.021, 0.024)
       const impact = new THREE.Mesh(sphere, glow)
       this.beams.push(beam)
       this.eyes.push(eye)
@@ -63,21 +76,35 @@ export class HeatVision {
   }
 
   stop() {
-    this.group.visible = false; this.light.intensity = 0; this.queryTime = 0
+    this.group.visible = false
+    this.light.intensity = 0
+    this.queryTime = 0
     this.firstImpacts.fill(undefined)
     this.trail.fill(undefined)
   }
 
-  get isHittingSurface() { return this.group.visible && this.impacts.some(impact => impact.visible) }
+  get isHittingSurface() {
+    return this.group.visible && this.impacts.some(impact => impact.visible)
+  }
 
-  update(dt: number, active: boolean, head: THREE.Object3D | undefined,
-    camera: THREE.Camera, world: RAPIER.World | null, destruction?: LaserDestruction) {
+  update(
+    dt: number,
+    active: boolean,
+    head: THREE.Object3D | undefined,
+    camera: THREE.Camera,
+    world: RAPIER.World | null,
+    destruction?: LaserDestruction,
+  ) {
     destruction?.updateBurns(dt)
-    if (!active || !head || !world) { this.stop(); destruction?.endStroke(); return }
+    if (!active || !head || !world) {
+      this.stop()
+      destruction?.endStroke()
+      return
+    }
     this.time += dt
     this.queryTime += dt
     camera.getWorldDirection(this.cameraDirection)
-    const turning = this.lastAim.dot(this.cameraDirection) < .99999998
+    const turning = this.lastAim.dot(this.cameraDirection) < 0.99999998
     if (!turning && this.group.visible && this.queryTime < QUERY_INTERVAL - 1e-8) {
       // Keep the eye end welded to the animated head, including in slow motion.
       for (let i = 0; i < 2; i++) this.positionBeam(i, head)
@@ -90,7 +117,7 @@ export class HeatVision {
     head.getWorldPosition(this.headPosition)
     for (let i = 0; i < 2; i++) {
       const first = this.firstImpacts[i]
-      if (first && (turning || first.head.distanceToSquared(this.headPosition) > .12 ** 2)) {
+      if (first && (turning || first.head.distanceToSquared(this.headPosition) > 0.12 ** 2)) {
         this.firstImpacts[i] = undefined
       }
     }
@@ -102,8 +129,16 @@ export class HeatVision {
       this.ray.dir = this.cameraDirection
       // A flying head can be inside an uncommitted wall for a few ticks.
       // Seek the exit face there instead of accepting a zero-length hit.
-      const target = world.castRay(this.ray, RANGE, false, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-        undefined, undefined, undefined, isScenery)
+      const target = world.castRay(
+        this.ray,
+        RANGE,
+        false,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        undefined,
+        undefined,
+        isScenery,
+      )
       this.aim.copy(this.origin).addScaledVector(this.cameraDirection, target?.timeOfImpact ?? RANGE)
     }
     const ignitions: BeamImpact[] = []
@@ -117,25 +152,43 @@ export class HeatVision {
       this.direction.normalize()
       this.ray.origin = this.eyePosition
       this.ray.dir = this.direction
-      const hit = world.castRayAndGetNormal(this.ray, reach + 1e-4, false, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-        undefined, undefined, undefined, isScenery)
+      const hit = world.castRayAndGetNormal(
+        this.ray,
+        reach + 1e-4,
+        false,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        undefined,
+        undefined,
+        isScenery,
+      )
       const length = Math.min(hit?.timeOfImpact ?? reach, reach)
       const impact = this.impacts[i]
       impact.visible = !!hit
       impact.position.copy(this.eyePosition).addScaledVector(this.direction, length)
-      impact.scale.setScalar(.11 + Math.sin(this.time * 47 + i) * .025)
+      impact.scale.setScalar(0.11 + Math.sin(this.time * 47 + i) * 0.025)
       this.positionBeam(i, head)
       if (!hit) this.trail[i] = undefined
       if (hit && !first) {
-        const contact = { collider: hit.collider, point: impact.position.clone(), direction: this.direction.clone(),
-          normal: new THREE.Vector3().copy(hit.normal), head: this.headPosition.clone() }
-        if (hit.collider.containsPoint(this.eyePosition) && contact.normal.dot(this.direction) < 0) contact.normal.negate()
+        const contact = {
+          collider: hit.collider,
+          point: impact.position.clone(),
+          direction: this.direction.clone(),
+          normal: new THREE.Vector3().copy(hit.normal),
+          head: this.headPosition.clone(),
+        }
+        if (hit.collider.containsPoint(this.eyePosition) && contact.normal.dot(this.direction) < 0)
+          contact.normal.negate()
         this.firstImpacts[i] = contact
         const last = this.trail[i]
         // Keep the last sampled point across frames, even when the beam moves
         // less than one spacing. Validate intermediate hits against occlusion.
-        if (last && last.collider.handle === hit.collider.handle && last.normal.dot(contact.normal) > .999
-          && !hit.collider.parent()?.isDynamic()) {
+        if (
+          last &&
+          last.collider.handle === hit.collider.handle &&
+          last.normal.dot(contact.normal) > 0.999 &&
+          !hit.collider.parent()?.isDynamic()
+        ) {
           const distance = last.point.distanceTo(contact.point)
           if (distance < MARK_SPACING) continue
           if (distance <= 16 * MARK_SPACING) {
@@ -144,9 +197,17 @@ export class HeatVision {
               const direction = point.clone().sub(this.eyePosition)
               const reach = direction.length()
               this.ray.dir = direction.normalize()
-              const sample = world.castRay(this.ray, reach + .01, false,
-                RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, isScenery)
-              if (sample?.collider.handle === hit.collider.handle && Math.abs(sample.timeOfImpact - reach) < .02) {
+              const sample = world.castRay(
+                this.ray,
+                reach + 0.01,
+                false,
+                RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+                undefined,
+                undefined,
+                undefined,
+                isScenery,
+              )
+              if (sample?.collider.handle === hit.collider.handle && Math.abs(sample.timeOfImpact - reach) < 0.02) {
                 const mark = { ...contact, point, direction }
                 this.trail[i] = mark
                 ignitions.push(mark)
@@ -161,8 +222,8 @@ export class HeatVision {
     }
     // Query both eyes before changing colliders referenced by this frame's hits.
     for (const hit of ignitions) destruction?.ignite(hit.collider, hit.point, hit.direction, hit.normal)
-    this.light.position.copy(this.eyes[0].position).lerp(this.eyes[1].position, .5)
-    this.light.intensity = 2.4 + Math.sin(this.time * 41) * .5
+    this.light.position.copy(this.eyes[0].position).lerp(this.eyes[1].position, 0.5)
+    this.light.intensity = 2.4 + Math.sin(this.time * 41) * 0.5
   }
 
   private positionBeam(i: number, head: THREE.Object3D) {
@@ -170,7 +231,7 @@ export class HeatVision {
     head.localToWorld(eye.set(i === 0 ? -eyeOrigin.x : eyeOrigin.x, eyeOrigin.y, eyeOrigin.z))
     const end = this.impacts[i].position
     const beam = this.beams[i]
-    beam.position.lerpVectors(eye, end, .5)
+    beam.position.lerpVectors(eye, end, 0.5)
     beam.scale.y = eye.distanceTo(end)
     beam.quaternion.setFromUnitVectors(this.up, this.direction.subVectors(end, eye).normalize())
   }

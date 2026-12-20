@@ -20,10 +20,16 @@ export class DestructionArchive {
 
   constructor(private session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`) {}
 
-  key(index: number) { return `${this.session}:${index}` }
+  key(index: number) {
+    return `${this.session}:${index}`
+  }
 
-  async store(key: string, solids: LaserSolid[], connections: SolidConnections,
-    colliderCells: Map<LaserSolid, number>) {
+  async store(
+    key: string,
+    solids: LaserSolid[],
+    connections: SolidConnections,
+    colliderCells: Map<LaserSolid, number>,
+  ) {
     const indices = new Map(solids.map((cell, index) => [cell, index]))
     const edges: number[] = []
     for (const [cell, neighbors] of connections) {
@@ -40,8 +46,10 @@ export class DestructionArchive {
       if (cellIndex !== undefined) cellPairs.push(cellIndex, colliderIndex)
     }
     const value: StoredChunk = {
-      savedAt: Date.now(), solids,
-      edges: new Uint32Array(edges), colliderCells: new Uint32Array(cellPairs),
+      savedAt: Date.now(),
+      solids,
+      edges: new Uint32Array(edges),
+      colliderCells: new Uint32Array(cellPairs),
     }
     const stored = await this.request('readwrite', store => store.put(value, key))
     if (stored) this.keys.add(key)
@@ -69,28 +77,36 @@ export class DestructionArchive {
     })
   }
 
-  private request<T = IDBValidKey>(mode: IDBTransactionMode,
-    operation: (store: IDBObjectStore) => IDBRequest<T>) {
-    return this.open().then(database => new Promise<T | null>(resolve => {
-      if (!database) { resolve(null); return }
-      const transaction = database.transaction(STORE, mode)
-      let result: T | null = null
-      const request = operation(transaction.objectStore(STORE))
-      request.onsuccess = () => {
-        result = request.result
-        if (mode === 'readonly') resolve(result)
-      }
-      request.onerror = () => resolve(null)
-      transaction.onabort = () => resolve(null)
-      // A successful put request can still belong to an aborted transaction. Do not
-      // release the in-memory topology until IndexedDB has durably committed it.
-      if (mode === 'readwrite') transaction.oncomplete = () => resolve(result)
-    }))
+  private request<T = IDBValidKey>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>) {
+    return this.open().then(
+      database =>
+        new Promise<T | null>(resolve => {
+          if (!database) {
+            resolve(null)
+            return
+          }
+          const transaction = database.transaction(STORE, mode)
+          let result: T | null = null
+          const request = operation(transaction.objectStore(STORE))
+          request.onsuccess = () => {
+            result = request.result
+            if (mode === 'readonly') resolve(result)
+          }
+          request.onerror = () => resolve(null)
+          transaction.onabort = () => resolve(null)
+          // A successful put request can still belong to an aborted transaction. Do not
+          // release the in-memory topology until IndexedDB has durably committed it.
+          if (mode === 'readwrite') transaction.oncomplete = () => resolve(result)
+        }),
+    )
   }
 
   private open() {
     this.database ??= new Promise(resolve => {
-      if (typeof indexedDB === 'undefined') { resolve(null); return }
+      if (typeof indexedDB === 'undefined') {
+        resolve(null)
+        return
+      }
       const request = indexedDB.open(DATABASE, VERSION)
       request.onupgradeneeded = () => request.result.createObjectStore(STORE)
       request.onerror = () => resolve(null)

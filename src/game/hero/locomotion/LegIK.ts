@@ -48,15 +48,23 @@ export class LegIK {
   private basis = new THREE.Matrix4()
   reachError = 0
 
-  constructor(private thigh: Joint, private shin: Joint, private ankleJoint: Joint,
-    private boot: Joint, sole: THREE.Mesh) {
+  constructor(
+    private thigh: Joint,
+    private shin: Joint,
+    private ankleJoint: Joint,
+    private boot: Joint,
+    sole: THREE.Mesh,
+  ) {
     this.upper = calibration(thigh, shin)
     this.lower = calibration(shin, ankleJoint)
     this.ankleFromFoot = boot.anchor2.clone().sub(boot.anchor1).add(ankleJoint.anchor2)
     const vertices = sole.geometry.getAttribute('position')
     this.soleVertices = new Float32Array(vertices.count * 3)
     for (let i = 0; i < vertices.count; i++) {
-      this.position.fromBufferAttribute(vertices, i).add(sole.position).toArray(this.soleVertices, i * 3)
+      this.position
+        .fromBufferAttribute(vertices, i)
+        .add(sole.position)
+        .toArray(this.soleVertices, i * 3)
     }
   }
 
@@ -76,7 +84,7 @@ export class LegIK {
       }
     }
     this.soleNormal.set(0, 1, 0).applyQuaternion(foot.orientation)
-    this.footPosition.copy(foot.position).addScaledVector(this.soleNormal, .002)
+    this.footPosition.copy(foot.position).addScaledVector(this.soleNormal, 0.002)
     this.position.set(0, 0, this.pivot.z).applyQuaternion(foot.orientation)
     this.pivot.set(0, this.pivot.y, this.pivot.z).applyQuaternion(this.footRotation)
     this.footPosition.add(this.position).sub(this.pivot)
@@ -89,7 +97,7 @@ export class LegIK {
     if (foot.state !== 'stance') return 0
     const pelvis = this.thigh.parent
     this.hip.copy(this.thigh.anchor1).applyQuaternion(pelvis.targetRotation).add(pelvis.targetPosition)
-    const reach = this.upper.length + this.lower.length - .012
+    const reach = this.upper.length + this.lower.length - 0.012
     const horizontalSq = (this.hip.x - this.ankle.x) ** 2 + (this.hip.z - this.ankle.z) ** 2
     return Math.max(0, this.hip.y - this.ankle.y - Math.sqrt(Math.max(0, reach ** 2 - horizontalSq)))
   }
@@ -99,13 +107,14 @@ export class LegIK {
     if (!foot.initialized) return
     const { parent } = this.thigh
     this.hip.copy(this.thigh.anchor1).applyQuaternion(parent.targetRotation).add(parent.targetPosition)
-    const upper = this.upper.length, lower = this.lower.length
+    const upper = this.upper.length,
+      lower = this.lower.length
     this.direction.subVectors(this.ankle, this.hip)
     const requested = this.direction.length()
     const min = Math.sqrt(upper ** 2 + lower ** 2 + 2 * upper * lower * Math.cos(2.45))
-    const distance = THREE.MathUtils.clamp(requested, min, upper + lower - .001)
+    const distance = THREE.MathUtils.clamp(requested, min, upper + lower - 0.001)
     this.reachError = Math.abs(distance - requested)
-    if (requested > .0001) this.direction.divideScalar(requested)
+    if (requested > 0.0001) this.direction.divideScalar(requested)
     else this.direction.copy(down)
     this.pole.set(Math.sin(heading), 0, Math.cos(heading)).projectOnPlane(this.direction)
     if (this.pole.lengthSq() < 1e-5) this.pole.copy(this.previousPole).projectOnPlane(this.direction)
@@ -120,10 +129,12 @@ export class LegIK {
     this.placeSegment(this.thigh, this.hip, this.knee, this.upper.rotation)
     this.placeSegment(this.shin, this.knee, this.ankle, this.lower.rotation)
     this.ankleJoint.child.targetRotation.copy(this.footRotation)
-    this.ankleJoint.child.targetPosition.copy(this.ankle)
+    this.ankleJoint.child.targetPosition
+      .copy(this.ankle)
       .sub(this.position.copy(this.ankleJoint.anchor2).applyQuaternion(this.footRotation))
     this.boot.child.targetRotation.copy(this.footRotation)
-    this.boot.child.targetPosition.copy(this.ankleJoint.child.targetPosition)
+    this.boot.child.targetPosition
+      .copy(this.ankleJoint.child.targetPosition)
       .add(this.position.subVectors(this.boot.anchor1, this.boot.anchor2).applyQuaternion(this.footRotation))
   }
 
@@ -132,7 +143,8 @@ export class LegIK {
     this.forward.crossVectors(this.side, this.up).normalize()
     this.basis.makeBasis(this.side, this.up, this.forward)
     joint.child.targetRotation.setFromRotationMatrix(this.basis).multiply(rest)
-    joint.child.targetPosition.copy(start)
+    joint.child.targetPosition
+      .copy(start)
       .sub(this.position.copy(joint.anchor2).applyQuaternion(joint.child.targetRotation))
   }
 }

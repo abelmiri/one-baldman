@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "test": "node --experimental-strip-types --test tests/unit/*.mjs",
+    "format": "prettier --write src tests \"public/**/*.mjs\" vite.config.ts index.html",
+    "format:check": "prettier --check src tests \"public/**/*.mjs\" vite.config.ts index.html"
   },
   "dependencies": {
     "@dimforge/rapier3d": "0.21.0",
@@ -21,6 +24,7 @@
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.181.0",
     "@vitejs/plugin-react": "^5.1.0",
+    "prettier": "3.6.2",
     "typescript": "~5.9.3",
     "vite": "^7.2.0",
     "vite-plugin-wasm": "^3.6.0"

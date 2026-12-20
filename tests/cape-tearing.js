@@ -4,14 +4,11 @@ async page => {
   await page.getByRole('button', { name: 'شروع بازی', exact: true }).click()
   await page.locator('.game-loading').waitFor({ state: 'detached' })
   return page.evaluate(async () => {
-    const T = await import('/node_modules/.vite/deps/three.js')
-    const assert = (ok, message) => { if (!ok) throw Error(message) }
-    const root = document.getElementById('root')
-    const fiber = root[Object.keys(root).find(k => k.startsWith('__reactContainer'))].stateNode.current
-    const find = f => !f ? null : f.type?.name === 'App' ? f : find(f.child) || find(f.sibling)
-    let hook = find(fiber).memoizedState
-    while (hook && !hook.memoizedState?.current?.ragdoll) hook = hook.next
-    const lab = hook.memoizedState.current
+    const T = await import('/tests/helpers/three.js')
+    const assert = (ok, message) => {
+      if (!ok) throw Error(message)
+    }
+    const lab = (await import('/tests/helpers/game.js')).currentGame()
     cancelAnimationFrame(lab.raf)
     const result = []
     const settings = { ...lab.settings }
@@ -33,21 +30,31 @@ async page => {
         assert(points.every(Number.isFinite) && lab.clothPositions.every(Number.isFinite), 'unstable cut surface')
       }
       step(90)
-      const normal = new T.Vector3(0,0,-1)
+      const normal = new T.Vector3(0, 0, -1)
       for (let stage = 1; stage <= 100; stage++) {
-        const old = lab.cloth, pattern = lab.capePattern
+        const old = lab.cloth,
+          pattern = lab.capePattern
         const hit = lab.ragdoll.parts.get('chest').mesh.position.clone()
-        hit.x += stage % 2 ? .27 : -.27
-        lab.elapsed += .5
+        hit.x += stage % 2 ? 0.27 : -0.27
+        lab.elapsed += 0.5
         lab.onImpact(hit, normal, 50)
         step(1)
         const next = lab.capePattern
         assert(!old.isValid() && next.stage === stage, 'old solver still active after tear')
-        assert(next.ids.length <= pattern.ids.length && next.panels.every(id => pattern.panels.includes(id)), 'material regrew')
-        assert(next.panels.length < pattern.panels.length && !!next.panels.length === (stage < 100), 'incorrect tear progression')
+        assert(
+          next.ids.length <= pattern.ids.length && next.panels.every(id => pattern.panels.includes(id)),
+          'material regrew',
+        )
+        assert(
+          next.panels.length < pattern.panels.length && !!next.panels.length === stage < 100,
+          'incorrect tear progression',
+        )
         assert(lab.scraps.pieces.length, 'missing detached pieces')
         if (stage < 100) {
-          assert(lab.cloth.numAttachments() === next.ids.filter(id => id % next.count === 0).length, 'incorrect collar anchors')
+          assert(
+            lab.cloth.numAttachments() === next.ids.filter(id => id % next.count === 0).length,
+            'incorrect collar anchors',
+          )
           assert(!skin.parent.children.some(c => c.name === 'CapeScraps_D100' && c.visible), 'premature clasp remnants')
         }
         const scrap = lab.scraps.pieces.at(-1).cloth
@@ -55,15 +62,17 @@ async page => {
         const freeEdges = lab.cloth?.edges() ?? []
         for (let i = 0; i < freeEdges.length; i += 2) {
           if (lab.cloth.isEdgeBend(i / 2)) continue
-          const a = freeEdges[i], b = freeEdges[i+1]
+          const a = freeEdges[i],
+            b = freeEdges[i + 1]
           const delta = Math.abs(next.ids[a] - next.ids[b])
           if (delta !== 1 && delta !== next.count) continue
-          assert(next.neighbors.subarray(a*4, a*4+4).includes(b), 'constraint still crosses a cut')
+          assert(next.neighbors.subarray(a * 4, a * 4 + 4).includes(b), 'constraint still crosses a cut')
         }
         step(3)
-        const moved = scrap.particlePositions().some((v,i) => Math.abs(v - initial[i]) > .0001)
+        const moved = scrap.particlePositions().some((v, i) => Math.abs(v - initial[i]) > 0.0001)
         assert(moved && !scrap.numAttachments(), 'torn patch stuck to collar')
-        if (stage % 10 === 0) result.push({ stage, particles: lab.cloth?.numParticles() ?? 0, edges: freeEdges.length / 2 })
+        if (stage % 10 === 0)
+          result.push({ stage, particles: lab.cloth?.numParticles() ?? 0, edges: freeEdges.length / 2 })
         if (stage === 3) {
           const aim = new T.Vector3(0, 0, -8)
           lab.touchFlight = true
@@ -94,18 +103,28 @@ async page => {
       step(60)
       assert(!lab.cloth && !lab.capeMotion && !lab.clothMesh.visible, 'missing cape still simulated')
       const chest = lab.ragdoll.parts.get('chest').mesh
-      assert(chest.children.filter(c => c.name === 'CapeScraps_D100' && c.visible).length === 2, 'missing clasp remnants')
-      const suit = chest.getObjectByName('Suit_D100'), flesh = chest.getObjectByName('Body')
+      assert(
+        chest.children.filter(c => c.name === 'CapeScraps_D100' && c.visible).length === 2,
+        'missing clasp remnants',
+      )
+      const suit = chest.getObjectByName('Suit_D100'),
+        flesh = chest.getObjectByName('Body')
       assert(!skin.visible && suit.visible && flesh.visible, 'wrong costume active')
       assert(suit.skeleton === flesh.skeleton && suit.skeleton === skin.skeleton, 'different rig for damage')
       assert(suit.geometry.index.count < flesh.geometry.index.count, 'torn triangles survived')
       assert(suit.geometry.attributes.skinWeight === flesh.geometry.attributes.skinWeight, 'skin weights drifted')
       assert(chest.children.filter(c => c.name === 'emblem-wing' && c.visible).length === 2, 'missing single wing')
       const head = lab.ragdoll.parts.get('head').mesh
-      assert(head.morphTargetDictionary.browDownRight === 1 && head.morphTargetDictionary.mouthPressLeft === 4, 'missing expression keys')
+      assert(
+        head.morphTargetDictionary.browDownRight === 1 && head.morphTargetDictionary.mouthPressLeft === 4,
+        'missing expression keys',
+      )
       assert(head.getObjectByName('left-eye-lids').morphTargetDictionary.eyeBlinkLeft === 0, 'missing eyelid motion')
-      lab.renderer.render(lab.scene,lab.camera)
-      assert(lab.renderer.info.programs.every(p => p.diagnostics?.runnable !== false), 'broken worn material')
+      lab.renderer.render(lab.scene, lab.camera)
+      assert(
+        lab.renderer.info.programs.every(p => p.diagnostics?.runnable !== false),
+        'broken worn material',
+      )
       return result
     } finally {
       lab.settings = settings

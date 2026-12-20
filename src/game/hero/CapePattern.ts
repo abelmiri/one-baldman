@@ -12,7 +12,12 @@ export class CapePattern {
   readonly rest: Float32Array
   readonly neighbors: Int16Array
 
-  constructor(readonly count: number, readonly stage = 0, previous?: CapePattern, strike = .5) {
+  constructor(
+    readonly count: number,
+    readonly stage = 0,
+    previous?: CapePattern,
+    strike = 0.5,
+  ) {
     const n = count - 1
     this.intact = new Uint8Array(count * count)
     this.particle = new Int16Array(count * count).fill(-1)
@@ -24,14 +29,18 @@ export class CapePattern {
     const remaining = previous?.panels.length ?? n * n
     const notch = THREE.MathUtils.clamp(strike, 0, 1) * n
     for (let left = remaining; left > target; left--) {
-      let cut = -1, best = -Infinity
+      let cut = -1,
+        best = -Infinity
       for (let x = 0; x < n; x++) {
         const height = heights[x]
         if (!height || (left > n && height === 1)) continue
         if (left <= n && heights[x - 1] && heights[x + 1]) continue
         // Favor the struck side, but let longer strands catch up.
-        const score = height + .6 * Math.sin(x * 2.49 + stage) - .8 * Math.abs(x + .5 - notch)
-        if (score > best) { best = score; cut = x }
+        const score = height + 0.6 * Math.sin(x * 2.49 + stage) - 0.8 * Math.abs(x + 0.5 - notch)
+        if (score > best) {
+          best = score
+          cut = x
+        }
       }
       heights[cut]--
     }
@@ -49,22 +58,28 @@ export class CapePattern {
       if (!active[id]) continue
       this.particle[id] = this.ids.length
       this.ids.push(id)
-      const u = Math.floor(id / count) / n, across = u * 2 - 1, down = id % count / n
-      const width = THREE.MathUtils.lerp(.924, 1.38, down ** .96)
-      const collar = -.065 - .16 * (1 - THREE.MathUtils.smoothstep(Math.abs(across), .58, .83))
+      const u = Math.floor(id / count) / n,
+        across = u * 2 - 1,
+        down = (id % count) / n
+      const width = THREE.MathUtils.lerp(0.924, 1.38, down ** 0.96)
+      const collar = -0.065 - 0.16 * (1 - THREE.MathUtils.smoothstep(Math.abs(across), 0.58, 0.83))
       // A shallow bias in the cut breaks symmetry without rigid accordion pleats.
-      const pleat = .018 * Math.sin(13 * u + down * 2) * down
-      coords.push(across * width / 2,
-        1.96 - down * 1.67 + .055 * across ** 2 * down ** 4,
-        THREE.MathUtils.lerp(collar, -.34, Math.min(down / .14, 1)) - down * .13 + pleat)
+      const pleat = 0.018 * Math.sin(13 * u + down * 2) * down
+      coords.push(
+        (across * width) / 2,
+        1.96 - down * 1.67 + 0.055 * across ** 2 * down ** 4,
+        THREE.MathUtils.lerp(collar, -0.34, Math.min(down / 0.14, 1)) - down * 0.13 + pleat,
+      )
     }
     this.rest = new Float32Array(coords)
     const triangles: number[] = []
     this.neighbors = new Int16Array(this.ids.length * 4)
     for (let i = 0; i < this.ids.length; i++) this.neighbors.fill(i, i * 4, i * 4 + 4)
     for (const id of this.panels) {
-      const a = this.particle[id], b = this.particle[id + 1]
-      const c = this.particle[id + count], d = this.particle[id + count + 1]
+      const a = this.particle[id],
+        b = this.particle[id + 1]
+      const c = this.particle[id + count],
+        d = this.particle[id + count + 1]
       triangles.push(a, b, c, b, d, c)
       // Left, right, up, down. No pressure or drag samples across a slit.
       this.neighbors[a * 4 + 1] = c

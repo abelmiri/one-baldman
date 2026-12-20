@@ -5,7 +5,7 @@ const SEGMENTS = 8
 
 // A slow weather cycle and shorter gusts share the simulation clock with cloth.
 export function windAt(base: number, time: number) {
-  return Math.max(0, base) * (1 + .53 * Math.sin(time * .92) + .28 * Math.sin(time * 2.34))
+  return Math.max(0, base) * (1 + 0.53 * Math.sin(time * 0.92) + 0.28 * Math.sin(time * 2.34))
 }
 
 /** World-space wind ribbons: fixed buffers, one draw, all animation on the GPU. */
@@ -16,9 +16,10 @@ export class WindEffect {
 
   constructor(scene: THREE.Scene) {
     const geometry = new THREE.InstancedBufferGeometry()
-    const positions: number[] = [], indices: number[] = []
+    const positions: number[] = [],
+      indices: number[] = []
     for (let i = 0; i <= SEGMENTS; i++) {
-      positions.push(i / SEGMENTS, -.5, 0, i / SEGMENTS, .5, 0)
+      positions.push(i / SEGMENTS, -0.5, 0, i / SEGMENTS, 0.5, 0)
       if (i < SEGMENTS) {
         const a = i * 2
         indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
@@ -29,15 +30,24 @@ export class WindEffect {
     const seeds = new Float32Array(CAPACITY * 4)
     for (let i = 0; i < CAPACITY; i++) {
       // Deterministic scatter without runtime particle allocation or respawning.
-      seeds.set([((i * .754877666) % 1) * 2 - 1,
-        ((i * .569840291 + .3) % 1) * 2 - 1,
-        ((i * .438579021 + .7) % 1) * 2 - 1, (i * .618033989) % 1], i * 4)
+      seeds.set(
+        [
+          ((i * 0.754877666) % 1) * 2 - 1,
+          ((i * 0.569840291 + 0.3) % 1) * 2 - 1,
+          ((i * 0.438579021 + 0.7) % 1) * 2 - 1,
+          (i * 0.618033989) % 1,
+        ],
+        i * 4,
+      )
     }
     geometry.setAttribute('windSeed', new THREE.InstancedBufferAttribute(seeds, 4))
     const material = new THREE.ShaderMaterial({
       uniforms: {
-        travel: { value: new THREE.Vector3() }, time: { value: 0 }, focus: { value: new THREE.Vector3() },
-        wind: { value: new THREE.Vector3() }, strength: { value: 0 },
+        travel: { value: new THREE.Vector3() },
+        time: { value: 0 },
+        focus: { value: new THREE.Vector3() },
+        wind: { value: new THREE.Vector3() },
+        strength: { value: 0 },
       },
       vertexShader: `attribute vec4 windSeed;
         uniform vec3 travel; uniform float time; uniform vec3 focus; uniform vec3 wind; uniform float strength;
@@ -67,7 +77,9 @@ export class WindEffect {
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
-      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     })
     this.mesh = new THREE.Mesh(geometry, material)
     this.mesh.name = 'directional-wind'
@@ -86,7 +98,7 @@ export class WindEffect {
     const strength = Math.min(1, Math.sqrt(speed / 30))
     const angle = THREE.MathUtils.degToRad(direction)
     // Same world axes and gust timing as the forces applied to the cape.
-    uniforms.wind.value.set(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(3 * (1 + speed * .55))
+    uniforms.wind.value.set(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(3 * (1 + speed * 0.55))
     // Integrate velocity so a lull never sends the ribbons backwards.
     if (delta < 0) uniforms.travel.value.setScalar(0)
     else uniforms.travel.value.addScaledVector(uniforms.wind.value, delta)

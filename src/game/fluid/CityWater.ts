@@ -1,13 +1,16 @@
+import type { BreathField } from '../effects/BlowEffect'
 import * as THREE from 'three'
-import type { DestructiblePart } from '../destruction/LaserDestruction'
+import type { DestructiblePart } from '../destruction/Destructible'
 import type { WaterBodyPart } from '../hero/Ragdoll'
 import { CITY_SCALE, ISLAND_HALF, ISLAND_RADIUS } from '../world/cityLayout'
 import { ParkPond } from './ParkPond'
+import { makeOceanMaterial } from './OceanSurface'
 
 export const SEA_LEVEL = -2.2 * CITY_SCALE
-export const SEA_FLOOR = SEA_LEVEL - .85
+export const SEA_DEPTH = 3.36
+export const SEA_FLOOR = SEA_LEVEL - SEA_DEPTH
 export const SEA_HALF = 700 * CITY_SCALE
-const PATCH = 10
+const PATCH = 7.75
 
 type Basin = {
   kind: 'pool' | 'fountain'
@@ -25,9 +28,22 @@ export function offshore(x: number, z: number, padding = 0) {
   return dx <= 0 || dz <= 0 || Math.sqrt(dx) + Math.sqrt(dz) < Math.sqrt(ISLAND_RADIUS * CITY_SCALE)
 }
 
+// Same extent as the drawn sea, but independent of the local GPU solver.
+export function oceanWaterHeight(point: THREE.Vector3Like) {
+  return withinSea(point.x, point.z) ? SEA_LEVEL : undefined
+}
+
+function withinSea(x: number, z: number, margin = 0) {
+  return Math.max(Math.abs(x), Math.abs(z)) <= SEA_HALF - margin && offshore(x, z, margin)
+}
+
 function rectangle(x: number, z: number, halfX: number, halfZ: number) {
-  return [new THREE.Vector2(x-halfX,z-halfZ), new THREE.Vector2(x+halfX,z-halfZ),
-    new THREE.Vector2(x+halfX,z+halfZ), new THREE.Vector2(x-halfX,z+halfZ)]
+  return [
+    new THREE.Vector2(x - halfX, z - halfZ),
+    new THREE.Vector2(x + halfX, z - halfZ),
+    new THREE.Vector2(x + halfX, z + halfZ),
+    new THREE.Vector2(x - halfX, z + halfZ),
+  ]
 }
 
 /** One additional local solver shared by the sea, fountain and rooftop pools. */
@@ -38,7 +54,18 @@ export class CityWater {
   private night = false
   private matrix = new THREE.Matrix4()
 
-  constructor(private root: THREE.Group, private ocean: THREE.Mesh, private invalidate: () => void) {}
+  private readonly basinMaterial: THREE.ShaderMaterial
+  private readonly oceanMaterial: THREE.ShaderMaterial
+
+  constructor(
+    private root: THREE.Group,
+    private ocean: THREE.Mesh,
+    private invalidate: () => void,
+  ) {
+    this.basinMaterial = ocean.material as THREE.ShaderMaterial
+    this.oceanMaterial = makeOceanMaterial(this.basinMaterial)
+    ocean.material = this.oceanMaterial
+  }
 
   add(kind: Basin['kind'], anchor: DestructiblePart) {
     const center = new THREE.Vector3().setFromMatrixPosition(anchor.matrix)
@@ -46,54 +73,126 @@ export class CityWater {
     const fountain = kind === 'fountain'
     center.y += scale.y / 2
     if (!fountain) {
-      const bounds = new THREE.Box3(new THREE.Vector3(-.5,-.5,-.5), new THREE.Vector3(.5,.5,.5))
+      const bounds = new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5))
       bounds.applyMatrix4(anchor.matrix).getSize(scale)
     }
     const outline = fountain
-      ? Array.from({length: 24}, (_, i) => new THREE.Vector2(center.x + Math.cos(i*Math.PI/12)*scale.x,
-        center.z + Math.sin(i*Math.PI/12)*scale.z))
-      : rectangle(center.x, center.z, scale.x/2, scale.z/2)
+      ? Array.from(
+          { length: 24 },
+          (_, i) =>
+            new THREE.Vector2(
+              center.x + Math.cos((i * Math.PI) / 12) * scale.x,
+              center.z + Math.sin((i * Math.PI) / 12) * scale.z,
+            ),
+        )
+      : rectangle(center.x, center.z, scale.x / 2, scale.z / 2)
     const shape = new THREE.Shape(outline.map(p => new THREE.Vector2(p.x, -p.y)))
-    const fallback = new THREE.Mesh(new THREE.ShapeGeometry(shape), this.ocean.material)
+    const fallback = new THREE.Mesh(new THREE.ShapeGeometry(shape), this.basinMaterial)
     fallback.name = kind + ' water'
-    fallback.rotation.x = -Math.PI/2
-    fallback.position.y = center.y + .09
+    fallback.rotation.x = -Math.PI / 2
+    fallback.position.y = center.y + (fountain ? 0.09 : 0.93)
     fallback.userData.worldSpaceEffect = true
     this.root.add(fallback)
-    this.basins.push({kind, anchor, center, outline, fallback})
+    this.basins.push({ kind, anchor, center, outline, fallback })
   }
 
-  update(dt: number, camera: THREE.Vector3, parts: ReadonlyMap<string,WaterBodyPart> | undefined,
-    reduced: boolean, jets: THREE.BufferAttribute) {
+  update(
+    dt: number,
+    camera: THREE.Vector3,
+    parts: ReadonlyMap<string, WaterBodyPart> | undefined,
+    reduced: boolean,
+    jets: THREE.BufferAttribute,
+    breath?: BreathField,
+    swimming = false,
+  ) {
     const p = parts?.get('pelvis')?.body.translation()
     let next: Basin | 'ocean' | undefined
+    let nearest = 28 ** 2
+    let previousIntact = false
     for (const basin of this.basins) {
-      const {mesh, index} = basin.anchor
+      const { mesh, index } = basin.anchor
       if (!mesh || index === undefined) continue
       mesh.getMatrixAt(index, this.matrix)
-      const intact = this.matrix.elements[15] === 1 && this.matrix.elements[0] ** 2 + this.matrix.elements[2] ** 2 > .01
-        && Math.abs(this.matrix.elements[13] - basin.anchor.matrix.elements[13]) < .01
+      const intact =
+        this.matrix.elements[15] === 1 &&
+        this.matrix.elements[0] ** 2 + this.matrix.elements[2] ** 2 > 0.01 &&
+        Math.abs(this.matrix.elements[13] - basin.anchor.matrix.elements[13]) < 0.01
+      if (this.current === basin) previousIntact = intact
       basin.fallback.visible = intact && (this.current !== basin || this.volume?.state !== 'volumetric')
-      if (intact && p && basin.center.distanceToSquared(p) < 28**2 && camera.distanceToSquared(basin.center) < 95**2) next = basin
+      if (intact && p && camera.distanceToSquared(basin.center) < 95 ** 2) {
+        const distance = basin.center.distanceToSquared(p)
+        if (distance < nearest) {
+          next = basin
+          nearest = distance
+        }
+      }
     }
-    if (!next && p && Math.abs(p.y - SEA_LEVEL) < 20 && offshore(p.x,p.z,16)
-      && Math.max(Math.abs(p.x), Math.abs(p.z)) < SEA_HALF && camera.distanceToSquared(p) < 75**2) next = 'ocean'
+    // Warm the local sea before hands or feet cross the shoreline. Only
+    // actually wet sample positions can then generate splashes.
+    if (p && Math.abs(p.y - SEA_LEVEL) < 20 && withinSea(p.x, p.z, 2.5) && camera.distanceToSquared(p) < 75 ** 2)
+      next = 'ocean'
+    else if (
+      !next &&
+      p &&
+      Math.abs(p.y - SEA_LEVEL) < 14 &&
+      withinSea(p.x, p.z, -2.5) &&
+      camera.distanceToSquared(p) < 75 ** 2
+    )
+      next = 'ocean'
     if (next !== this.current) {
       this.volume?.dispose()
+      // Disposal restores fallback rendering by default; a destroyed roof must
+      // not restore its water plane, even for one frame.
+      if (this.current && this.current !== 'ocean') this.current.fallback.visible = previousIntact
       this.volume = undefined
       this.current = next
       if (next && p) {
-        this.volume = next === 'ocean'
-          ? new ParkPond(this.root, rectangle(p.x,p.z,PATCH,PATCH), SEA_FLOOR, this.ocean, this.invalidate, 'ocean')
-          : new ParkPond(this.root, next.outline, next.center.y - .31, next.fallback, this.invalidate, next.kind)
+        this.volume =
+          next === 'ocean'
+            ? new ParkPond(
+                this.root,
+                rectangle(p.x, p.z, PATCH, PATCH),
+                SEA_FLOOR,
+                this.ocean,
+                this.invalidate,
+                'ocean',
+                withinSea,
+                SEA_DEPTH,
+              )
+            : new ParkPond(
+                this.root,
+                next.outline,
+                next.center.y - (next.kind === 'pool' ? 0.12 : 0.31),
+                next.fallback,
+                this.invalidate,
+                next.kind,
+              )
         this.volume.setNight(this.night)
       }
     }
     if (!this.volume || !p) return
-    if (next === 'ocean' && Math.hypot(p.x-this.volume.center.x,p.z-this.volume.center.z) > PATCH*.55) {
-      this.volume.recenter(p.x,p.z)
+    if (next === 'ocean' && Math.hypot(p.x - this.volume.center.x, p.z - this.volume.center.z) > PATCH * 0.55) {
+      this.volume.recenter(p.x, p.z)
     }
-    this.volume.update(dt, camera, parts, reduced, next !== 'ocean' && next?.kind === 'fountain' ? jets : undefined)
+    this.volume.update(
+      dt,
+      camera,
+      parts,
+      reduced,
+      next !== 'ocean' && next?.kind === 'fountain' ? jets : undefined,
+      breath,
+      next === 'ocean' && swimming,
+    )
+  }
+
+  swimSurface(point: THREE.Vector3Like) {
+    const nominal = oceanWaterHeight(point)
+    return nominal === undefined ? undefined : (this.volume?.oceanSurfaceHeight(point) ?? nominal)
+  }
+
+  contains(point: THREE.Vector3Like) {
+    if (oceanWaterHeight(point) !== undefined && point.y >= SEA_FLOOR - 0.15 && point.y <= SEA_LEVEL) return true
+    return this.current !== 'ocean' && !!this.volume?.contains(point)
   }
 
   setNight(night: boolean) {
@@ -110,6 +209,7 @@ export class CityWater {
 
   dispose() {
     this.reset()
+    this.oceanMaterial.dispose()
     for (const basin of this.basins) {
       basin.fallback.removeFromParent()
       basin.fallback.geometry.dispose()

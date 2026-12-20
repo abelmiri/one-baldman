@@ -1,0 +1,246 @@
+@media (hover: hover) {
+  button:enabled:hover {
+    border-color: var(--accent);
+  }
+  .menu-primary:enabled:hover {
+    background: #ffe3a2;
+    border-color: #ffe3a2;
+  }
+  .menu-details summary:hover {
+    color: var(--accent);
+  }
+}
+@media (orientation: portrait), (max-width: 530px) {
+  .start-art {
+    width: 100%;
+    height: 67%;
+  }
+  .start-art img {
+    object-position: 43% 35%;
+  }
+  .start-art::after {
+    background: linear-gradient(transparent 46%, #091431 100%);
+  }
+  .start-panel {
+    justify-content: center;
+    align-items: flex-end;
+    padding: 34svh var(--right) max(5svh, var(--bottom)) var(--left);
+    background: none;
+  }
+  .start-content {
+    width: min(89vw, 420px);
+  }
+  .start-content h1 {
+    font-size: clamp(76px, 12svh, 132px);
+  }
+  .start-description {
+    margin: 7px auto 18px;
+  }
+}
+@media (max-height: 700px) {
+  .start-emblem {
+    display: none;
+  }
+  .start-content h1 {
+    font-size: clamp(62px, 14svh, 90px);
+  }
+  .start-description {
+    margin: 6px auto 12px;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .start-button {
+    min-height: 48px;
+    margin-bottom: 13px;
+    padding: 3px;
+  }
+  .start-content summary {
+    min-height: 44px;
+  }
+  .start-content .menu-details {
+    margin-top: 7px;
+  }
+}
+@media (orientation: landscape) and (max-height: 360px) {
+  .start-description {
+    display: none;
+  }
+  .start-content h1 {
+    margin-bottom: 15px;
+  }
+}
+@media (any-pointer: coarse), (max-width: 820px) {
+  .game-header kbd,
+  .flight-controls kbd,
+  .mouse-look-hint {
+    display: none;
+  }
+  .radar {
+    bottom: auto;
+    top: calc(var(--top) + 53px);
+    width: clamp(68px, calc(100svh - 250px), 126px);
+    border-radius: 10px;
+  }
+  .game-hud {
+    --pad: clamp(132px, 36vmin, 184px);
+    --key: clamp(50px, 14vmin, 76px);
+    --edge: clamp(0px, 4vmin - 14px, 32px);
+  }
+  .touch-movement {
+    position: absolute;
+    left: calc(var(--left) + var(--edge));
+    bottom: calc(var(--bottom) + var(--edge));
+    width: var(--pad);
+    height: var(--pad);
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: radial-gradient(#101e40bb 32%, #10244da8 33%, #0c1937cc);
+    box-shadow:
+      inset 0 0 0 2px #c4eaff80,
+      0 3px 14px #08163255;
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+  }
+  .game-interface[inert] .touch-movement {
+    pointer-events: none;
+  }
+  .touch-movement button {
+    position: absolute;
+    top: 0;
+    width: 33.3334%;
+    height: 33.3334%;
+    transform-origin: 50% 150%;
+    background: none;
+    box-shadow: none;
+    border: none;
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+  .touch-movement svg {
+    stroke-width: 3;
+  }
+  .touch-movement button[aria-pressed='true'] {
+    color: var(--accent);
+  }
+  .touch-movement span {
+    width: 35%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: linear-gradient(#b8efff, #4686c9);
+    border: 2px solid #defaff;
+    box-shadow:
+      0 4px 8px #08142b88,
+      inset 0 -4px #15478055;
+    pointer-events: none;
+  }
+  .flight-controls {
+    inset: 0;
+    transform: none;
+    display: block;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .flight-controls button {
+    position: absolute;
+    width: var(--key);
+    height: var(--key);
+    padding: 0;
+    gap: 2px;
+    flex-direction: column;
+    border-radius: 50%;
+    background: #102147da;
+    border: 2px solid #bcdaff9c;
+    font:
+      700 clamp(11px, 2.5vmin, 14px) / 1.2 'Vazirmatn Variable',
+      sans-serif;
+    box-shadow:
+      inset 0 -4px #07133436,
+      0 3px 8px #09173555;
+  }
+  .power-icon {
+    display: block;
+    width: 39%;
+  }
+  .flight-controls .ascent-button,
+  .flight-controls .descent-button {
+    right: calc(var(--right) + var(--edge));
+    bottom: calc(var(--bottom) + var(--edge));
+  }
+  .flight-controls .ascent-button {
+    width: calc(1.28 * var(--key));
+    height: calc(1.28 * var(--key));
+    bottom: calc(var(--bottom) + var(--edge) + var(--key) + 9px);
+  }
+  .ascent-button svg {
+    width: 54%;
+  }
+  .flight-controls .laser-button,
+  .flight-controls .wind-button {
+    position: absolute;
+    right: calc(var(--right) + var(--edge) + var(--key) * 1.28 + 9px);
+    bottom: calc(var(--bottom) + var(--edge) + var(--key) * 0.22);
+  }
+  .flight-controls .laser-button {
+    bottom: calc(var(--bottom) + var(--edge) + var(--key) * 1.22 + 9px);
+    background: #661f37ed;
+    border-color: var(--power);
+  }
+  .laser-charge-track {
+    inset: auto 25% 7%;
+  }
+  .flight-controls .boost-button {
+    left: calc(var(--left) + var(--edge) + var(--pad) - var(--key));
+    bottom: calc(var(--bottom) + var(--edge) + var(--pad) + 5px);
+    color: var(--action);
+    border-color: currentColor;
+  }
+  .flight-controls .release-button {
+    top: calc(var(--top) + 92px);
+    right: var(--right);
+    height: 44px;
+    min-height: 44px;
+    width: 74px;
+    border-radius: 22px;
+  }
+  .flight-controls button:active {
+    transform: scale(0.94);
+  }
+}
+@media (pointer: coarse) {
+  button:enabled:active,
+  summary:active {
+    filter: brightness(1.2);
+  }
+  .keyboard-guide {
+    display: none;
+  }
+  .touch-guide {
+    display: block;
+  }
+}
+@media (max-width: 440px) {
+  :root {
+    --left: max(7px, env(safe-area-inset-left));
+    --right: max(7px, env(safe-area-inset-right));
+  }
+  .flight-instruments {
+    max-width: calc(100vw - var(--left) - var(--right) - 134px);
+    flex-wrap: wrap;
+    gap: 3px 6px;
+  }
+  .flight-controls .release-button {
+    top: calc(var(--top) + 110px);
+  }
+}
+@media (any-pointer: coarse) and (orientation: landscape) {
+  .pause-dialog {
+    width: min(100%, 540px);
+  }
+  .menu-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

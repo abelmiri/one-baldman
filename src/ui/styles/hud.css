@@ -1,0 +1,235 @@
+.game-header {
+  position: absolute;
+  top: var(--top);
+  right: var(--right);
+  left: var(--left);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.game-brand,
+.menu-trigger,
+.return-to-player,
+.radar,
+.flight-instruments,
+.flight-controls button,
+.touch-movement button {
+  background: var(--glass);
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 14px #0b173d55;
+}
+.game-brand,
+.menu-trigger,
+.return-to-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.game-brand {
+  padding: 4px 5px 4px 11px;
+}
+.game-brand img {
+  display: block;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+.menu-trigger,
+.return-to-player {
+  justify-content: center;
+  padding: 8px 11px;
+}
+.menu-lines {
+  width: 16px;
+  height: 10px;
+  border-block: 1px solid currentColor;
+  position: relative;
+}
+.menu-lines::after {
+  content: '';
+  position: absolute;
+  inset: 3px 4px auto 0;
+  border-top: 1px solid;
+}
+.return-to-player {
+  position: absolute;
+  top: calc(var(--top) + 60px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.aim-reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translate(-50%, -50%);
+  border: 1px solid #f5fff0b8;
+  border-radius: 50%;
+  background: radial-gradient(circle, #f3ffee 1px, transparent 2px);
+  box-shadow: 0 0 4px #0e211e87;
+  pointer-events: none;
+}
+.mouse-look-hint {
+  position: absolute;
+  top: calc(50% + 24px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--glass);
+  color: var(--muted);
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.game-world:has(.pointer-locked) .mouse-look-hint {
+  display: none;
+}
+
+.flight-instruments {
+  position: absolute;
+  top: calc(var(--top) + 53px);
+  right: var(--right);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.flight-instruments strong {
+  color: #fff8ee;
+  display: inline-block;
+  font:
+    600 11px system-ui,
+    sans-serif;
+}
+.flight-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+}
+.flight-status i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.radar {
+  position: absolute;
+  bottom: var(--bottom);
+  left: var(--left);
+  width: 182px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: linear-gradient(#0a2341ee, #103c60e8);
+  border-color: #a3e3ff99;
+}
+.radar canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+}
+
+.flight-controls {
+  position: absolute;
+  bottom: var(--bottom);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: #101a36cc;
+}
+.flight-controls button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 46px;
+  padding: 6px 12px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.flight-controls .ascent-button {
+  background: var(--accent);
+  color: #102741;
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.ascent-button svg {
+  width: 20px;
+  flex: none;
+}
+.ascent-button kbd {
+  color: #214865;
+}
+.flight-controls .laser-button:enabled {
+  color: var(--power);
+}
+.hold-button {
+  touch-action: none;
+}
+.flight-controls .hold-button[aria-pressed='true'],
+.touch-movement .hold-button[aria-pressed='true'] {
+  color: #102741;
+  background: #8ceaf6;
+  border-color: #c4f8ff;
+}
+.flight-controls .hold-button[aria-pressed='true'] kbd {
+  color: #163753;
+}
+.flight-controls .laser-button {
+  position: relative;
+}
+.flight-controls .laser-button.is-recharging[aria-pressed='true'] {
+  background: var(--glass);
+  color: var(--power);
+  border-color: var(--line);
+}
+.laser-charge-track {
+  position: absolute;
+  inset: auto 8px 4px;
+  overflow: hidden;
+  height: 2px;
+  border-radius: 2px;
+  background: #79596b;
+}
+.laser-charge-track > span {
+  display: block;
+  height: 100%;
+  background: var(--power);
+  transition: width 100ms linear;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.flight-controls .release-button:active {
+  background: #365382;
+}
+
+.power-icon,
+.touch-movement {
+  display: none;
+}

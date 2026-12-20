@@ -69,7 +69,18 @@ export class HeroTextures {
       queueMicrotask(() => {
         if (this.references || this.disposed) return
         this.disposed = true
-        for (const texture of [this.portrait, this.damage, this.tailoring, this.anatomy, this.skinColor, this.skinDetail, this.suitColor, this.suitNormal, this.suitRoughness]) texture.dispose()
+        for (const texture of [
+          this.portrait,
+          this.damage,
+          this.tailoring,
+          this.anatomy,
+          this.skinColor,
+          this.skinDetail,
+          this.suitColor,
+          this.suitNormal,
+          this.suitRoughness,
+        ])
+          texture.dispose()
         if (shared === this) shared = null
       })
     }
@@ -78,6 +89,6 @@ export class HeroTextures {
 
 let shared: HeroTextures | null = null
 export function acquireHeroTextures(invalidate: () => void) {
-  const textures = shared ??= new HeroTextures()
+  const textures = (shared ??= new HeroTextures())
   return { textures, dispose: textures.retain(invalidate) }
 }

@@ -6,8 +6,9 @@ interface InstallPrompt extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
 }
 
-const standalone = () => window.matchMedia('(display-mode: standalone)').matches
-  || Boolean((navigator as Navigator & { standalone?: boolean }).standalone)
+const standalone = () =>
+  window.matchMedia('(display-mode: standalone)').matches ||
+  Boolean((navigator as Navigator & { standalone?: boolean }).standalone)
 
 export function useInstall() {
   const pending = useRef<InstallPrompt | null>(null)
@@ -16,8 +17,8 @@ export function useInstall() {
   const [busy, setBusy] = useState(false)
   const [help, setHelp] = useState(false)
   const [message, setMessage] = useState('')
-  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent)
-    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const ios =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 
   useEffect(() => {
     const media = window.matchMedia('(display-mode: standalone)')
@@ -62,7 +63,9 @@ export function useInstall() {
     } catch {
       setHelp(true)
       setMessage('پنجرهٔ نصب باز نشد؛ از منوی مرورگر نصب کنید.')
-    } finally { setBusy(false) }
+    } finally {
+      setBusy(false)
+    }
   }
 
   return { installed, available, busy, help, message, ios, install }
