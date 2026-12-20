@@ -123,6 +123,22 @@ async page => {
       assert(audio.voices.size === 2, 'Duplicate contacts flooded audio')
       await wait(700)
       assert(audio.voices.size === 0, 'Finished impact voices leaked')
+      assert(Math.abs(audio.destructionBuffer?.duration - 16) < 0.001, 'Destruction samples missing')
+      const drop = width => audio.impact(point, 32, point, right, false, width)
+      drop(22)
+      drop(22)
+      assert(audio.voices.size === 1, 'Duplicate collapse impacts')
+      const large = [...audio.voices][0].sources[0]
+      const first = audio.lastCrashIndex
+      assert(large.buffer === audio.destructionBuffer, 'Collapse used a generic impact')
+      await wait(300)
+      assert(rms() > 0.001, 'Missing rubble tail')
+      drop(3)
+      const small = [...audio.voices][1].sources[0]
+      assert(first !== audio.lastCrashIndex, 'Repeated the same crash')
+      assert(large.playbackRate.value < small.playbackRate.value, 'Large slab should sound deeper')
+      audio.stop()
+      audio.update(true, false, false, false, 0)
       audio.impact({ x: 1000, y: 0, z: 0 }, 30, point, right)
       assert(audio.voices.size === 0, 'Distant impact should be culled')
       audio.update(true, true, false, true, 110, 1, 4)

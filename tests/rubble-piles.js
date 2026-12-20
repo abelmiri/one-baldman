@@ -15,11 +15,12 @@ async page => {
     const piles = new RubblePiles(root)
     const matrix = new T.Matrix4()
     const close = (a, b) => Math.abs(a - b) < 0.0001
-    const deposit = (floors, x = 1) => piles.deposit(world, { x, y: 0, z: 1 }, 24.3, 3.6, floors)
-    const top = column => {
+    const deposit = (floors, x = 1) => piles.deposit(world, { x, y: 0, z: 1 }, 24.3, 3.6, floors, { x: 1, y: 0, z: 0 })
+    const top = (column, x = 1, z = 1) => {
       world.step()
       const collider = column.body.collider(0)
-      return collider.translation().y + collider.halfExtents().y
+      const distance = collider.castRay(new R.Ray({ x, y: 300, z }, { x: 0, y: -1, z: 0 }), 500, false)
+      return distance < 0 ? null : 300 - distance
     }
     try {
       deposit(2)
@@ -33,6 +34,14 @@ async page => {
         mesh.count === 1 && close(height, 2.88) && close(top(column), GROUND_HEIGHT + height),
         'Five-storey compaction',
       )
+      const axis = new T.Vector3().setFromMatrixColumn(matrix, 0).normalize()
+      assert(axis.x > 0.94, 'Long axis must follow the fall')
+      const toe = top(column, 1 + 9 * axis.x, 1 + 9 * axis.z)
+      assert(
+        toe !== null && toe < top(column) && top(column, 1 - 9 * axis.x, 1 - 9 * axis.z) === null,
+        'Slope and direction of fall',
+      )
+      assert(top(column, -4.9, 6.9) === null, 'Square corner still collides')
       deposit(7)
       mesh.getMatrixAt(2, matrix)
       assert(mesh.count === 3 && column.body.numColliders() === 1, 'Expected one fixed collider and three layers')
@@ -42,7 +51,7 @@ async page => {
       )
       deposit(5, 600)
       const offshore = [...piles.columns.values()].at(-1)
-      assert(close(top(offshore), SEA_FLOOR + height), 'Seabed offset')
+      assert(close(top(offshore, 600), SEA_FLOOR + height), 'Seabed offset')
       const triangles = mesh.geometry.attributes.position.count / 3
       assert(
         triangles < 4400 && mesh.geometry.attributes.normal.array.every(Number.isFinite),

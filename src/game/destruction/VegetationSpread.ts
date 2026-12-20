@@ -76,6 +76,12 @@ export class VegetationSpread {
     return true
   }
 
+  extinguish = (point: THREE.Vector3, owner?: object) => {
+    this.sources = this.sources.filter(source =>
+      owner ? source.tree !== owner : source.tree || !source.point.equals(point),
+    )
+  }
+
   private clearPath(a: THREE.Vector3, b: THREE.Vector3, canopy = false) {
     const steps = Math.ceil(a.distanceTo(b) / 0.65)
     for (let i = 1; i <= steps; i++) {

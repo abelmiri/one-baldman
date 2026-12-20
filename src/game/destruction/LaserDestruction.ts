@@ -620,6 +620,10 @@ export class LaserDestruction {
     this.flightTargets.clear()
   }
 
+  setFireWind(speed: number, direction: number) {
+    this.fire.setWind(speed, direction)
+  }
+
   updateBurns(dt: number) {
     this.spread.update(dt)
     this.fire.update(dt)
@@ -1253,6 +1257,7 @@ export class LaserDestruction {
   blow(origin: THREE.Vector3, direction: THREE.Vector3, range: number, speed: number) {
     if (!this.world || direction.lengthSq() < 1e-8 || range <= 0 || speed <= 0) return
     const axis = direction.clone().normalize()
+    this.fire.blow(origin, axis, range, this.spread.extinguish)
     const hits = pressureWave(
       this.world,
       origin,

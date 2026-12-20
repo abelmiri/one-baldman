@@ -235,10 +235,11 @@ export class TowerCollapse {
   private detach(first: number) {
     const packed = this.packed
     const { center, width, pitch, floors } = this.tower
+    const fallDirection = this.toward.clone()
     const falling = new FallingStoreys(
       this.world,
       width,
-      this.toward.clone(),
+      fallDirection,
       this.strike,
       (collider, normal, closing, point, body) => {
         if (this.canFracture(collider)) return true
@@ -274,7 +275,7 @@ export class TowerCollapse {
       this.tower.depth
         ? undefined
         : (point, height) =>
-            this.piles.deposit(this.world, point, width, pitch, Math.max(1, Math.round(height / pitch))),
+            this.piles.deposit(this.world, point, width, pitch, Math.max(1, Math.round(height / pitch)), fallDirection),
       this.tower.depth ? (course, point, rotation) => this.emitCourse(course, point, rotation) : undefined,
       this.fragments,
     )
@@ -892,7 +893,7 @@ export class TowerCollapse {
       for (const dx of [-1, 1])
         for (const dz of [-1, 1]) {
           const point = center.clone().add(new THREE.Vector3((dx * width) / 4, 0, (dz * width) / 4))
-          this.piles.deposit(this.world, point, width, pitch, this.packedFloors)
+          this.piles.deposit(this.world, point, width, pitch, this.packedFloors, this.toward)
         }
     }
     if (!this.falling) return

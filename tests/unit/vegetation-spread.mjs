@@ -90,3 +90,58 @@ test('isolated grass burns out without jumping gaps or reigniting', t => {
   spread.ignite(point(0))
   assert.equal(fire.fires.length, 0)
 })
+
+test('breath clears the hit patch and stops spread without affecting fires outside the cone', t => {
+  const { spread, lawn, fire, advance, scorch } = garden(t)
+  lawn(-12, 12)
+  spread.ignite(point(0))
+  fire.ignite(point(6), 1)
+  fire.ignite(point(0, 12), 1)
+  advance(1)
+  fire.blow(point(0, -5), new THREE.Vector3(0, 0, 1), 10, spread.extinguish)
+  assert.deepEqual(
+    fire.fires.map(f => f.point),
+    [point(6), point(0, 12)],
+  )
+  advance(6)
+  assert.equal(scorch.count, 1)
+})
+
+test('hitting a canopy anchor extinguishes the tree and cancels its scheduled ignitions', t => {
+  const { light, tree, fire, spread, lawn, advance, scorch } = garden(t)
+  lawn(-12, 12)
+  const owner = tree(0)
+  const anchor = new THREE.Vector3(3, 6, 0)
+  light(owner)
+  fire.ignite(point(0), 1.8, false, [anchor], owner)
+  advance(1)
+  assert(fire.mesh.count > 24)
+  fire.blow(new THREE.Vector3(3, 6, -5), new THREE.Vector3(0, 0, 1), 90, spread.extinguish)
+  assert.equal(fire.mesh.count, 0)
+  assert(!fire.isBurning(owner))
+  advance(5)
+  assert.equal(scorch.count, 0)
+})
+
+test('smoke follows changing wind and a breath above the flame clears only passing smoke', t => {
+  const { fire, spread } = garden(t)
+  fire.igniteGround(point(0))
+  fire.update(0.25)
+  const puff = fire.fires[0].smoke[0]
+  const start = puff.position.clone()
+  fire.setWind(10, 0)
+  fire.update(0.5)
+  const turn = puff.position.clone()
+  fire.setWind(20, 90)
+  fire.update(0.5)
+  const end = puff.position
+  assert(turn.x > start.x && turn.z === start.z)
+  assert(Math.abs(end.x - turn.x) < 1e-6 && end.y > turn.y)
+  assert(Math.abs(end.z - turn.z - 2 * (turn.x - start.x)) < 1e-6)
+  const before = fire.mesh.count
+  fire.blow(end.clone().add(new THREE.Vector3(0, 0, -5)), new THREE.Vector3(0, 0, 1), 90, spread.extinguish)
+  assert(puff.cleared)
+  assert(fire.mesh.count < before && fire.mesh.count >= fire.fires[0].flames)
+  fire.update(1.3)
+  assert(!puff.cleared)
+})

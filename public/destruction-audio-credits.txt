@@ -1,0 +1,16 @@
+destruction.wav
+Source samples from https://github.com/luanti-org/minetest_game/tree/master/mods/default/sounds
+Trimmed, pitch shifted, layered with synthesized impacts, normalized and
+combined into a mono 24 kHz sound bank. Adaptation licensed under CC BY 3.0
+https://creativecommons.org/licenses/by/3.0/
+
+default_gravel_dig.1-2 and default_gravel_dug.1-3
+lolamadeus (CC0) https://freesound.org/people/lolamadeus/sounds/179341/
+
+default_tool_breaks.1-3 (CC BY 3.0)
+HerbertBoland https://freesound.org/people/HerbertBoland/sounds/33206/
+
+default_break_glass.1-3 (CC BY 3.0)
+1 cmusounddesign https://freesound.org/people/cmusounddesign/sounds/71947/
+2 Tomlija https://freesound.org/people/Tomlija/sounds/97669/
+3 lsprice https://freesound.org/people/lsprice/sounds/88808/

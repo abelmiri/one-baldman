@@ -1,7 +1,39 @@
 import * as THREE from 'three'
 
-// Bake one fractured concrete layer. Coordinates are metres on a 12 m slab.
-// The chips, brickwork and steel never enter the physics world.
+// Local +X follows the fall. The long, low toe spills past the impact core.
+const outline = [1.12, 0.92, 1.04, 0.86, 1.06, 1, 0.83, 1.08, 0.94, 1.03, 0.84, 1.07, 0.95, 1.12, 0.89, 1.06]
+function surface(angle: number, radius: number) {
+  const t = (angle * outline.length) / (2 * Math.PI)
+  const i = Math.floor(t) % outline.length
+  const r = radius * THREE.MathUtils.lerp(outline[i], outline[(i + 1) % outline.length], t % 1)
+  const forward = Math.cos(angle)
+  const x = r * (7.7 * forward + 1.5 * radius)
+  const z = r * (6.1 * Math.sin(angle) + 0.65 * Math.sin(3 * angle + 1))
+  const slope = 0.82 + 0.12 * forward + 0.06 * Math.sin(5 * angle)
+  const y = 0.5 - slope * radius ** 3
+  return new THREE.Vector3(x, y, z)
+}
+
+// Share the coarse surface with Rapier. Loose fragments are visual only.
+export function rubbleSurface() {
+  const vertices = [0, 0.5, 0]
+  const indices: number[] = []
+  const n = outline.length
+  for (const radius of [0.42, 0.72, 1, 1.28]) {
+    const start = vertices.length / 3
+    for (let i = 0; i < n; i++) {
+      const p = surface((i * Math.PI * 2) / n, Math.min(radius, 1))
+      if (radius > 1) p.multiplyScalar(radius)
+      vertices.push(p.x, radius > 1 ? -1.5 : p.y, p.z)
+      const a = start + i,
+        b = start + ((i + 1) % n)
+      if (start === 1) indices.push(0, b, a)
+      else indices.push(a - n, b, a, a - n, b - n, b)
+    }
+  }
+  return { vertices, indices, ringSize: n }
+}
+
 export function rubbleLayer() {
   const positions: number[] = [],
     colors: number[] = []
@@ -40,94 +72,82 @@ export function rubbleLayer() {
       colors.push(tint.r, tint.g, tint.b)
     }
   }
-  // The slab spans y = -.5 to .5 before scaling. Keep the centre walkable
-  // and concentrate the taller fragments along the broken perimeter.
-  // Dark aggregate shows through gaps between fractured floor panels.
-  part(box, 0x615951, 0, -0.12, 0, 10.9, 0.76, 10.9)
-  for (let i = -1; i <= 1; i++)
-    for (let j = -1; j <= 1; j++) {
-      part(
-        box,
-        0xaaa398,
-        i * 3.85,
-        0.12,
-        j * 3.85,
-        3.9,
-        0.7,
-        3.9,
-        random() * 0.34 - 0.17,
-        random() * 0.1 - 0.05,
-        random() * 0.1 - 0.05,
-      )
-    }
-  for (let i = 0; i < 56; i++) {
-    const side = i % 4,
-      edge = random() * 11 - 5.5,
-      out = (5 + random()) * (side < 2 ? 1 : -1)
-    const size = 0.45 + random() * 1.35
+  const { vertices, indices } = rubbleSurface()
+  for (let i = 0; i < indices.length; i++) {
+    const j = indices[i] * 3
+    positions.push(vertices[j], vertices[j + 1], vertices[j + 2])
+    if (i % 3 === 0) tint.setHex(0x70665c).multiplyScalar(0.72 + random() * 0.48)
+    colors.push(tint.r, tint.g, tint.b)
+  }
+
+  // Broken panels sink into the aggregate, with smaller fragments at the toe.
+  const tau = Math.PI * 2
+  for (let i = 0; i < 32; i++) {
+    const r = 0.84 * Math.sqrt(random())
+    const p = surface((i * 2.4) % tau, r)
+    const size = 3.3 - r * 1.8
+    part(
+      box,
+      i % 3 ? 0xaaa398 : 0x827b72,
+      p.x,
+      p.y - 0.14,
+      p.z,
+      size,
+      0.32,
+      size * (0.42 + random() * 0.48),
+      random() - 0.5,
+      random() * 0.24 - 0.12,
+      -r * 0.22,
+    )
+  }
+  for (let i = 0; i < 82; i++) {
+    const r = 0.49 + random() * 0.55
+    const p = surface(random() * tau, r)
+    const size = 0.65 + random() * 1.38
     part(
       stone,
       i % 3 ? 0x91887b : 0x645f59,
-      side % 2 ? edge : out,
-      random() * 0.27,
-      side % 2 ? out : edge,
-      size * 1.35,
-      0.5 + random() * 0.55,
+      p.x,
+      p.y - 0.17,
+      p.z,
+      size * 1.24,
+      0.45 + random() * 0.55,
       size,
       random() * 3,
-      random() * 0.34,
+      random() * 0.4,
     )
   }
-  for (let i = 0; i < 85; i++) {
-    const r = 0.12 + random() ** 2 * 0.95
+  for (let i = 0; i < 155; i++) {
+    const r = Math.sqrt(random()) * 1.09
+    const p = surface(random() * tau, r)
+    const size = 0.16 + random() ** 2 * 1.12
     part(
       chip,
-      i % 2 ? 0xb8afa0 : 0x77736e,
-      random() * 11 - 5.5,
-      0.45,
-      random() * 11 - 5.5,
-      r * 1.4,
-      r * 0.38,
-      r,
+      i % 11 === 0 ? 0xb66948 : i % 2 ? 0xb8afa0 : 0x77736e,
+      p.x,
+      Math.max(-0.45, p.y + 0.04),
+      p.z,
+      size * 1.45,
+      size * 0.42,
+      size,
       random() * 3,
-      random() * 0.24,
+      random() * 0.32,
     )
   }
-  // Split wall panels, exposed horizontal seams and torn window frames.
-  // Vary the length and lean on each side so rotated layers interlock.
+  // Twisted steel, broken window frames and brickwork on opposite flanks.
   for (const side of [-1, 1]) {
-    for (let i = 0; i < 5; i++) {
-      const z = i * 2.26 - 4.52
-      const x = side * (5.66 + random() * 0.38)
-      const lean = side * (0.1 + random() * 0.32)
-      const height = 0.28 + random() * 0.48
-      part(
-        box,
-        i % 2 ? 0x797470 : 0xb9b2a1,
-        x,
-        -0.28 + height / 2,
-        z,
-        0.54,
-        height,
-        1.65,
-        0,
-        random() * 0.32 - 0.16,
-        lean,
-      )
-      part(box, 0x49443e, x + side * 0.17, -0.29, z, 0.47, 0.08, 1.8, 0, -0.04, lean)
-    }
-    const frameX = -side * 2.8
+    const frameX = -side * 1.8
     for (const post of [-1, 0, 1]) {
-      part(box, 0x374349, frameX + post * 1.26, 0.28, side * 5.94, 0.095, 0.87, 0.12, 0, side * 0.22, -0.26)
+      part(box, 0x374349, frameX + post * 1.26, 0.18, side * 3.46, 0.095, 0.87, 0.12, 0, side * 0.22, -0.26)
     }
-    part(box, 0x647477, frameX + 0.1, 0.68, side * 6.03, 2.92, 0.075, 0.14, 0, 0, 0.025)
+    part(box, 0x647477, frameX + 0.1, 0.58, side * 3.55, 2.92, 0.075, 0.14, 0, 0, 0.025)
     for (let i = 0; i < 12; i++) {
       part(
         chip,
         i % 3 ? 0x527383 : 0x92b2b5,
         frameX + random() * 3 - 1.5,
-        0.47 + random() * 0.07,
-        side * (4.8 + random()),
+        0.44,
+        side * (2.3 + random()),
         0.24 + random() * 0.55,
         0.085,
         0.42,
@@ -135,40 +155,20 @@ export function rubbleLayer() {
         random() * 0.6,
       )
     }
-  }
-
-  // Staggered broken courses with loose fired bricks spilling down the edges.
-  for (const side of [-1, 1]) {
-    for (let row = 0; row < 3; row++)
-      for (let i = 0; i < 7 - row * 2; i++) {
-        part(
-          box,
-          i % 3 ? 0xac5739 : 0xcb8055,
-          side * (1 + i * 0.45 + row * 0.21),
-          0.49 + row * 0.105,
-          side * 4.55,
-          0.43,
-          0.1,
-          0.24,
-          random() * 0.12,
-          0,
-          random() * 0.08,
-        )
-      }
-    for (let i = 0; i < 23; i++)
+    for (let i = 0; i < 10; i++) {
       part(
         box,
-        i % 2 ? 0x92442d : 0xc77850,
-        side * (random() * 4 + 0.5),
-        0.49 + random() * 0.09,
-        side * (3 + random() * 3),
-        0.42,
-        0.11,
-        0.23,
-        random() * 3,
-        random() * 0.55,
-        random() * 0.38,
+        i % 3 ? 0xac5739 : 0xcb8055,
+        side * (0.7 + random() * 2),
+        0.39 + random() * 0.11,
+        side * (2.1 + random() * 1.2),
+        0.52,
+        0.17,
+        0.25,
+        random(),
+        random() * 0.32,
       )
+    }
     // Rusted I-section with a recessed web and two exposed flanges.
     const axis = new THREE.Euler(0.072, side * 0.88, 0, 'YXZ')
     for (const flange of [-1, 0, 1]) {
@@ -176,7 +176,7 @@ export function rubbleLayer() {
       part(
         box,
         flange ? 0x754735 : 0x453a35,
-        side * 3 + p.x,
+        side * 2 + p.x,
         0.5 + p.y,
         -side * 2 + p.z,
         flange ? 0.32 : 0.07,
@@ -188,7 +188,7 @@ export function rubbleLayer() {
     }
     for (let i = 0; i < 6; i++) {
       const x = side * (2 + i * 0.25),
-        z = side * 5.5,
+        z = side * 2.7,
         angle = 0.13 + random() * 0.36
       part(box, 0x493932, x, 0.42, z, 0.055, 0.055, 1.6)
       part(
@@ -204,26 +204,6 @@ export function rubbleLayer() {
         -side * angle,
       )
     }
-  }
-  // Skirt of fallen masonry covers the flat base and breaks up the silhouette.
-  for (let i = 0; i < 80; i++) {
-    const edge = ((i % 20) - 9.5) * 0.63 + random() * 0.38
-    const outer = (i < 40 ? -1 : 1) * (5.66 + random() * 0.76)
-    const alongX = Math.floor(i / 20) % 2 === 0
-    const height = 0.22 + random() * 0.58
-    part(
-      chip,
-      i % 7 === 0 ? 0xb66948 : i % 3 ? 0x91887c : 0x59544e,
-      alongX ? edge : outer,
-      -0.48 + height * 0.38,
-      alongX ? outer : edge,
-      0.76 + random() * 1.2,
-      height,
-      0.96 + random(),
-      random() * 3,
-      0,
-      0,
-    )
   }
   box.dispose()
   stone.dispose()

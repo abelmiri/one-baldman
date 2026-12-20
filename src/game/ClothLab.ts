@@ -609,6 +609,7 @@ export class ClothLab {
   private updateEffects(gameDelta: number, windTime: number) {
     const ambientWind = windAt(this.settings.wind, windTime)
     this.windEffect.update(windTime, this.focus, ambientWind, this.settings.windDirection, this.cameraView === 'player')
+    this.city.destruction.setFireWind(ambientWind, this.settings.windDirection)
     this.city.setWaterWeather(windTime, ambientWind, this.settings.windDirection, this.focus)
     const head = this.ragdoll?.parts.get('head')?.mesh
     this.heatVision.update(gameDelta, this.isFiringLaser, head, this.camera, this.world, this.city.destruction)
@@ -728,13 +729,13 @@ export class ClothLab {
     this.audio.water(speed, distance, false, offset.dot(this.cameraRight) / Math.max(distance, 1))
   }
 
-  private playImpact(point: THREE.Vector3Like, speed: number, debris = false) {
+  private playImpact(point: THREE.Vector3Like, speed: number, debris = false, width = 0) {
     if (this.city.inWater(point)) {
       if (speed >= 1.4) this.playSplash(point, speed)
       return
     }
     this.cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion)
-    this.audio.impact(point, speed, this.camera.position, this.cameraRight, debris)
+    this.audio.impact(point, speed, this.camera.position, this.cameraRight, debris, width)
   }
 
   private reactToImpact(speed: number, point: THREE.Vector3Like) {
@@ -781,7 +782,7 @@ export class ClothLab {
       this.impactDust.collapse(point, width, speed)
       this.impactShake.collapseHit(speed, this.camera.position.distanceTo(point))
     } else this.impactDust.burst(point, normal, speed)
-    this.playImpact(point, speed, !width)
+    this.playImpact(point, speed, !width, width)
   }
 
   private adaptResolution(frameDelta: number, delta: number) {

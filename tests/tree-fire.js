@@ -44,6 +44,8 @@ async page => {
       lab.scene.updateMatrixWorld(true)
       const matrix = new T.Matrix4()
       for (let i = 0; i < d.fire.mesh.count; i++) {
+        // Only flames stay attached. Smoke travels downwind beyond the canopy.
+        if (d.fire.mesh.geometry.getAttribute('particle').getX(i) === 1) continue
         d.fire.mesh.getMatrixAt(i, matrix)
         matrix.premultiply(d.fire.mesh.matrixWorld)
         const center = new T.Vector3().setFromMatrixPosition(matrix)
@@ -65,7 +67,8 @@ async page => {
       assert(Math.abs(instanceColor.g - originals[i].g) < 1e-6, 'reset did not restore instance colors')
     }
     ignite()
-    d.updateBurns(0.3)
+    d.setFireWind(7, 0)
+    d.updateBurns(1.3)
     lab.camera.position.copy(point).add(new T.Vector3(18, 7, 22))
     lab.camera.lookAt(point)
     lab.camera.updateMatrixWorld(true)
