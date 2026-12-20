@@ -4,7 +4,7 @@ import type { HeroTextures } from './HeroTextures'
 // D100 landmarks in pixels. Keep the existing 2.45 m rig and its head pivot.
 const unit = 0.328 / 388
 const eyeRow = 201,
-  eyeHeight = -0.018
+  eyeHeight = -0.029
 export const eyeOrigin = { x: 58 * unit, y: eyeHeight, z: 0.103 }
 const smooth = THREE.MathUtils.smoothstep
 const bell = (v: number, w: number) => Math.exp(-((v / w) ** 2))
@@ -27,15 +27,15 @@ const sections = [
   [238, 126, 140, -173],
   [253, 123, 140, -165],
   [270, 119, 139, -155],
-  [288, 117, 140, -136],
-  [304, 116, 146, -121],
-  [320, 115, 148, -95],
-  [334, 111, 144, -43],
-  [344, 103, 141, -19],
-  [356, 85, 146, 11],
+  [288, 115, 140, -136],
+  [304, 112, 146, -121],
+  [320, 108, 148, -95],
+  [334, 102, 144, -43],
+  [344, 96, 141, -19],
+  [356, 82, 146, 11],
   [373, 59, 151, 53],
-  [386, 41, 144, 82],
-  [394, 24, 130, 103],
+  [386, 39, 143, 82],
+  [392, 21, 131, 103],
   [395, 0, 118, 118],
 ]
 
@@ -70,20 +70,27 @@ export function sculptFace() {
       const brow = 193 - 0.235 * a
       const eyes =
         -13 * lump(57, 202, 35, 19) +
-        13 * lump(52, brow, 51, 13) -
+        10 * lump(52, brow, 51, 13) -
         4 * lump(11, 177, 3.8, 20) +
         4 * lump(0, 177, 7, 23) +
         4 * lump(59, 216, 32, 5)
       const nose =
-        24 * lump(0, 237, 14, 46) + 25 * lump(0, 264, 16, 14) + 15 * lump(20, 269, 10, 10) - 7 * lump(17, 275, 6, 4)
+        24 * lump(0, 237, 14, 46) +
+        25 * lump(0, 264, 16, 14) +
+        15 * lump(20, 269, 10, 10) -
+        8 * lump(17, 275, 6, 4) +
+        2.3 * lump(7, 294, 4, 13) -
+        1.8 * lump(0, 295, 4, 12)
       const cheek =
-        10 * lump(82, 240, 34, 25) - 9 * lump(83, 282, 32, 36) - 3 * lump(32 + 0.55 * (row - 275), 298, 5, 21)
+        8 * lump(82, 240, 34, 25) - 6 * lump(83, 282, 32, 36) - 3 * lump(32 + 0.55 * (row - 275), 298, 5, 21)
       const lips =
         7 * lump(12, 314, 26, 6) +
         6 * lump(0, 326, 31, 6) -
         4 * lump(0, 320, 41, 2.4) -
         4 * lump(45, 323, 7, 6) +
-        5 * lump(0, 369, 32, 17)
+        5 * lump(0, 369, 32, 17) -
+        3 * lump(0, 339, 26, 7) -
+        1.6 * lump(0, 370, 6, 9)
       const z =
         THREE.MathUtils.lerp(zBase, plane, smooth(front, 0.25, 0.91) * mask) +
         smooth(front, 0.17, 0.76) * (eyes + nose + cheek + lips)
@@ -154,8 +161,8 @@ export function sculptNeck(chest: THREE.Mesh, joint: THREE.Mesh, head: THREE.Mes
       [0, -0.101],
       [0.152, -0.081],
       [0.143, -0.056],
-      [0.111, -0.01],
-      [0.089, 0.042],
+      [0.123, -0.01],
+      [0.092, 0.042],
       [0.082, 0.082],
       [0.078, 0.119],
       [0.055, 0.155],
@@ -182,13 +189,16 @@ export function sculptNeck(chest: THREE.Mesh, joint: THREE.Mesh, head: THREE.Mes
     const visibility = 0.58 * smooth(facing, -0.85, -0.37) * (1 - smooth(y, 0.063, 0.151))
     atlas.setXYZ(i, (268 + 910 * x) / 1536, 1 - Math.max(401, row) / 1024, smooth(facing, 0.23, 0.74))
     profile.setXYZ(i, (1274 - z * 820) / 1536, 1 - row / 1024, visibility)
-    const tendon = bell(Math.abs(x) - (0.05 + y * 0.36), 0.015) * bell(y - 0.045, 0.122)
+    const tendon = bell(Math.abs(x) - (0.027 + y * 0.49), 0.015) * bell(y - 0.045, 0.122)
     p.setZ(
       i,
       z * (0.66 + 0.29 * smooth(y, -0.036, 0.078)) -
         0.008 -
         0.021 * smooth(y, 0, 0.14) +
-        smooth(z, 0, 0.05) * (0.011 * tendon + 0.009 * bell(x, 0.023) * bell(y - 0.04, 0.035)),
+        smooth(z, 0, 0.05) *
+          (0.013 * tendon +
+            0.012 * bell(x, 0.021) * bell(y - 0.063, 0.026) -
+            0.006 * bell(x, 0.028) * bell(y + 0.012, 0.02)),
     )
   }
   neck.setAttribute('portrait', atlas)

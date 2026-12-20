@@ -37,10 +37,15 @@ export class CapeFabric {
   setWear(pattern?: CapePattern) {
     const ctx = this.map.image.getContext('2d')!
     ctx.putImageData(CapeFabric.weave, 0, 0)
+    // The folded hem is darker than the single layer, with twin stitch lines.
+    ctx.strokeStyle = 'rgba(64,24,28,.62)'
+    ctx.lineWidth = 12
+    ctx.strokeRect(5, -12, 502, 519)
     ctx.lineWidth = 1.5
-    ctx.strokeStyle = '#ae8171'
+    ctx.strokeStyle = '#df9871'
     ctx.setLineDash([3, 2])
-    ctx.strokeRect(10, 0, 492, 502)
+    ctx.strokeRect(9, 0, 494, 503)
+    ctx.strokeRect(4, 0, 504, 508)
     ctx.setLineDash([])
     // Gathered shadows fan out from the two clasps.
     for (let i = 0; i < 4; i++) {
@@ -177,6 +182,33 @@ export class SuitWear {
       // The centre of each tile faces forward. The back seam wraps at 0/256.
       ctx.fillStyle = '#000080'
       for (const x of [3, 64, 192, 253]) ctx.fillRect(x, 0, 1, 256)
+      // Recessed panel joins with a fine row of topstitching on each side.
+      for (const side of [-1, 1]) {
+        ctx.save()
+        ctx.translate(128, 0)
+        ctx.scale(side, 1)
+        ctx.beginPath()
+        if (tile === 0) {
+          ctx.moveTo(49, 0)
+          ctx.bezierCurveTo(65, 88, 28, 94, 38, 157)
+          ctx.lineTo(56, 218)
+        } else {
+          ctx.moveTo(18, 0)
+          ctx.bezierCurveTo(65, 48, 34, 91, 46, 133)
+          ctx.quadraticCurveTo(55, 178, 36, 256)
+        }
+        ctx.strokeStyle = '#000063'
+        ctx.lineWidth = 2.5
+        ctx.stroke()
+        ctx.strokeStyle = '#000029'
+        ctx.lineWidth = 1.2
+        ctx.stroke()
+        ctx.strokeStyle = '#001300'
+        ctx.setLineDash([1.2, 1])
+        ctx.lineWidth = 0.55
+        ctx.stroke()
+        ctx.restore()
+      }
       for (let j = 0; j < stage * 18; j++) {
         const x = (tile * 49 + j * 93) % 256,
           y = (j * j * 27 + tile * 73) % 256

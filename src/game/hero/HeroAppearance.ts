@@ -270,11 +270,11 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       skin,
     )
     for (let finger = 0; finger < 4; finger++) {
-      const x = sign * (finger - 1.5) * 0.036,
-        y = -0.038 + Math.max(0, finger - 1) * 0.008
-      ellipsoid(hand, skin, x, y, 0.039, 0.021, 0.046, 0.026, 'finger-knuckle')
-      ellipsoid(hand, skin, x, y - 0.035, 0.013, 0.02, 0.023, 0.042, 'curled-finger')
-      ellipsoid(hand, skin, x, y - 0.018, -0.022, 0.018, 0.03, 0.021, 'fingertip')
+      const x = sign * (finger - 1.5) * 0.035
+      const y = [0, -0.004, 0.001, 0.012][finger]
+      const digit = add(hand, curledFinger(), skin, x, y, 0, 'finger-knuckle')
+      digit.scale.setScalar([1, 1.035, 0.975, 0.86][finger])
+      digit.rotation.z = -sign * (finger - 1.5) * 0.055
     }
     ellipsoid(hand, skin, -sign * 0.061, 0.003, 0.024, 0.031, 0.048, 0.036, 'thumb').rotation.z = -sign * 0.34
     ellipsoid(hand, skin, -sign * 0.047, -0.034, 0.057, 0.024, 0.038, 0.023, 'thumb-tip').rotation.z = sign * 0.7
@@ -494,8 +494,29 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   for (const piece of remnants) piece.visible = false
   // Winged star, split into stepped relief faces.
   const goldShade = material('#bc7325', 0.39, 0.48)
+  // Repeat the chest insignia on the smaller fasteners.
+  const star = [
+    [0, 1],
+    [0.24, 0.25],
+    [0.84, 0],
+    [0.24, -0.22],
+    [0, -1],
+    [-0.24, -0.22],
+    [-0.84, 0],
+    [-0.24, 0.25],
+  ]
   const wings: THREE.Mesh[] = []
   for (const sign of [-1, 1]) {
+    const stamp = new THREE.Shape(star.map(([x, y]) => new THREE.Vector2(x * 0.033, y * 0.033)))
+    add(
+      'chest',
+      new THREE.ExtrudeGeometry(stamp, { depth: 0.002, bevelSize: 0.001, bevelThickness: 0.001, bevelSegments: 1 }),
+      goldLight,
+      sign * 0.255,
+      0.179,
+      0.186,
+      'clasp-star',
+    )
     const wing = (outline: number[][], z: number) =>
       panel(
         'chest',
@@ -614,6 +635,13 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
     0.201,
     'buckle-inset',
   )
+  panel(
+    'pelvis',
+    goldLight,
+    star.map(([x, y]) => [x * 0.026, 0.109 + y * 0.028]),
+    0.212,
+    'buckle-star',
+  )
   ellipsoid('head', skin, 0, -0.009, 0.17, 0.011, 0.023, 0.007, 'nose-bridge')
   for (const sign of [-1, 1]) {
     ellipsoid('head', skin, sign * 0.016, -0.031, 0.172, 0.011, 0.008, 0.01, 'nose-wing')
@@ -666,8 +694,8 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
   const blink = fitEyes(head)
   function animateFace(dt: number, effort: number) {
     blink(dt)
-    expression[0] = expression[1] = 0.7 + 0.28 * effort
-    expression[2] = expression[3] = 0.25 + 0.64 * effort
+    expression[0] = expression[1] = 0.32 + 0.66 * effort
+    expression[2] = expression[3] = 0.12 + 0.77 * effort
     expression[4] = expression[5] = 0.4 * (1 - effort)
   }
   // Use the animated surface normals so the rim follows skinning and cloth.
@@ -742,4 +770,39 @@ export function addHeroAppearance(parts: ReadonlyMap<string, HeroPart>, invalida
       dispose()
     },
   }
+}
+
+// Sweep a tapered cross section around the flexed joints. Narrow rings
+// at the folds keep the knuckles continuous around the outside of the fist.
+function curledFinger() {
+  const path = new THREE.CatmullRomCurve3(
+    [
+      [0.024, 0.018],
+      [-0.017, 0.043],
+      [-0.055, 0.047],
+      [-0.075, 0.031],
+      [-0.076, -0.009],
+      [-0.046, -0.03],
+      [-0.022, -0.027],
+    ].map(([y, z]) => new THREE.Vector3(0, y, z)),
+  )
+  const rings = 32
+  const geo = new THREE.TubeGeometry(path, rings, 1, 16)
+  const p = geo.attributes.position
+  const center = new THREE.Vector3(),
+    radial = new THREE.Vector3()
+  for (let j = 0; j <= rings; j++) {
+    const t = j / rings
+    path.getPointAt(t, center)
+    const crease = (at: number) => Math.exp(-(((t - at) / 0.026) ** 2))
+    const radius =
+      (0.0215 - 0.004 * t - 0.002 * (crease(0.38) + crease(0.68))) *
+      Math.sqrt(1 - THREE.MathUtils.smoothstep(t, 0.87, 1))
+    for (let k = 0; k <= 16; k++) {
+      const i = j * 17 + k
+      radial.fromBufferAttribute(p, i).sub(center).multiplyScalar(radius).add(center)
+      p.setXYZ(i, radial.x, radial.y, radial.z)
+    }
+  }
+  return geo
 }

@@ -19,6 +19,9 @@ export class CapeMotion {
   private carrierAngularVelocity = new THREE.Vector3()
   private boundaryVelocity = new THREE.Vector3()
   private particleVelocity = new THREE.Vector3()
+  private wakePhase = 0
+  private wakeAxis = new THREE.Vector3()
+  private wake = new THREE.Vector3()
   private air = new FabricAir()
   private areaNormals: Float32Array
   private edges: { a: number; b: number; length: number }[] = []
@@ -142,6 +145,13 @@ export class CapeMotion {
     const windSpeed = Math.max(0, wind) * 0.29
     // Air entering under the hem makes the cloth stream back as the hero
     // strides forward, exposing the boots without changing the resting cut.
+    // Flow separates at the shoulders even in still air during flight.
+    // Integrate the phase so a speed change never jumps to a different fold.
+    const speed = this.carrierVelocity.length()
+    const wakeSpeed = 2.8 * THREE.MathUtils.smoothstep(speed, 1.2, 14)
+    this.wakePhase = (this.wakePhase + dt * Math.min(19, 4 + speed * 0.85)) % (Math.PI * 2)
+    this.wakeAxis.set(1, 0, 0).applyQuaternion(this.carrierRotation.copy(this.carrier.rotation()))
+    this.wakeAxis.cross(this.carrierVelocity).divideScalar(Math.max(1, speed))
     const groundStride = THREE.MathUtils.smoothstep(forwardGroundSpeed, 0.25, 2.4)
     for (let i = 0; i < this.pattern.ids.length; i++) {
       if (this.pattern.ids[i] % this.count === 0) continue // Sewn particles are owned by their rigid anchors.
@@ -160,6 +170,12 @@ export class CapeMotion {
         .multiplyScalar(drag)
         .add(this.carrierVelocity)
 
+      // Opposite edges receive the same gust at slightly different times.
+      // Use original pattern coordinates so tears do not shift the wave.
+      const span = Math.floor(this.pattern.ids[i] / this.count) / (this.count - 1) - 0.5
+      const phase = this.wakePhase - exposure * 6.4
+      const gust = Math.sin(phase + span * 1.9) + 0.35 * Math.sin(2 * phase - span * 4.1)
+      this.wake.copy(this.wakeAxis).multiplyScalar(wakeSpeed * exposure * gust)
       this.air.apply(
         this.velocity,
         i,
@@ -173,6 +189,7 @@ export class CapeMotion {
         meanArea,
         exposure,
         groundStride,
+        this.wake,
       )
       this.cloth.setParticleVelocity(i, this.velocity)
     }

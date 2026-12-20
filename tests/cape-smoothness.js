@@ -63,8 +63,19 @@ async page => {
         braking[(count - 1) * 3] > braking[3] && braking[3] > 0,
         'braking removed the hem inertia or reversed the fabric',
       )
+      // Use a vertical ascent so the airflow crosses the hanging fabric along Z.
+      // Feed identical velocities each tick to isolate the changing pressure.
+      carrier.setNextKinematicTranslation(v.copy(carrier.translation()).add(new T.Vector3(0, dt * 18, 0)))
+      const samples = []
+      for (let tick = 0; tick < 60; tick++) {
+        for (let i = 0; i < count * count; i++) cloth.setParticleVelocity(i, v.set(0, 18, 0))
+        motion.beforeStep(dt)
+        if (tick > 0) samples.push(cloth.particleVelocities()[(count - 1) * 3 + 2])
+      }
+      assert(Math.max(...samples) > 0 && Math.min(...samples) < 0, 'moving hem did not catch alternating airflow')
       return {
         passed: true,
+        wakeRange: [Math.min(...samples), Math.max(...samples)],
         chatterEnergyRatio: energy / initialEnergy,
         nearCollar,
         hem,

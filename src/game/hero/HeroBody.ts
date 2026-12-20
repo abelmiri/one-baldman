@@ -8,8 +8,8 @@ type Rig = ReadonlyMap<string, { mesh: THREE.Mesh }>
 type Ring = [number, number, number, number, number, number, number]
 const torso: Ring[] = [
   [165, 410, 58, 2.025, 0, 0.115, 0.111],
-  [183, 410, 87, 1.97, 0, 0.255, 0.151],
-  [206, 410, 102, 1.906, 0, 0.304, 0.177],
+  [183, 410, 87, 1.985, 0, 0.275, 0.151],
+  [206, 410, 102, 1.906, 0, 0.318, 0.177],
   [243, 410, 113, 1.8, 0, 0.328, 0.179],
   [272, 410, 108, 1.72, 0, 0.312, 0.172],
   [289, 410, 103, 1.672, 0, 0.301, 0.157],
@@ -112,9 +112,10 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
           const ridge = hump(ax - 0.071, 0.06) * hump(y - 1.48, 0.191)
           z +=
             Math.max(0, front) *
-            (0.048 * pectoral -
+            (0.041 * pectoral +
+              0.012 * hump(y - 1.927 - ax * 0.14, 0.018) * hump(ax - 0.128, 0.1) -
               0.012 * hump(y - 1.663, 0.018) +
-              0.024 * ridge * (0.7 + 0.3 * Math.cos(61 * (y - 1.48))) -
+              0.019 * ridge * (0.7 + 0.3 * Math.cos(61 * (y - 1.48))) -
               0.012 * hump(x, 0.014) * hump(y - 1.55, 0.28) +
               0.013 * hump(ax - 0.174, 0.042) * hump(y - 1.467, 0.142))
           z -= Math.max(0, -front) * (0.019 * hump(ax - 0.112, 0.078) - 0.018 * hump(x, 0.018))
@@ -128,8 +129,9 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
           // Biceps, brachioradialis and triceps have different insertion points.
           z += 0.023 * Math.max(0, front) * hump(y - 1.65, 0.103) - 0.017 * Math.max(0, -front) * hump(y - 1.72, 0.127)
           bulge =
-            0.012 * hump(lateral - 0.39, 0.38) * hump(y - 1.327, 0.116) +
-            0.003 * Math.cos(row * 0.65 + side * 2) * hump(row - 358, 17)
+            0.008 * hump(lateral - 0.39, 0.38) * hump(y - 1.327, 0.116) +
+            0.004 * Math.cos(row * 0.56 + lateral * 3) * hump(row - 358, 17) +
+            0.0025 * Math.cos(row * 0.59 - lateral * 4) * hump(row - 481, 20)
           bulge +=
             0.009 * hump(lateral + 0.5, 0.39) * hump(y - 1.627, 0.112) +
             0.008 * hump(lateral - 0.72, 0.27) * hump(y - 1.893, 0.08) -
@@ -158,7 +160,7 @@ export function buildBody(parts: Rig, material: THREE.MeshPhysicalMaterial) {
         }
         const neckline = body ? 0.03 * Math.max(0, front) ** 2 * smooth(y, 1.94, 2.025) : 0
         const sleeveBlend = sleeve ? 1 - smooth(y, 1.79, 1.99) : 0
-        const girth = sleeve ? 0.92 + (armScale - 0.92) * sleeveBlend : body ? 1 : 0.96
+        const girth = sleeve ? 0.92 + (armScale - 0.92) * sleeveBlend - 0.065 * hump(y - 1.658, 0.123) : body ? 1 : 0.96
         const centerX = THREE.MathUtils.lerp(offset, armX(offset), sleeveBlend)
         const heightY = body ? torsoY(y) : sleeve ? THREE.MathUtils.lerp(y, armY(y), sleeveBlend) : legY(y)
         positions.push(sign * centerX + (x + side * bulge) * girth, heightY - neckline, (z + front * bulge) * girth)

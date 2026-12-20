@@ -64,12 +64,13 @@ export function fitEyes(head: THREE.Mesh) {
         '#include <map_fragment>',
         `
       float r = length(vEye.xy);
-      float striation = sin(atan(vEye.y,vEye.x)*52.+r*13.);
+      float angle = atan(vEye.y,vEye.x);
+      float striation = sin(angle*52.+r*13.)*.6 + .4*sin(angle*79.-r*21.);
       vec3 iris = mix(vec3(.026,.054,.072),vec3(.065,.11,.14),.5+.22*striation-vEye.y);
       iris *= 1.-.8*smoothstep(.22,.31,r);
-      vec3 sclera = vec3(.29,.225,.19)*(1.-.87*smoothstep(.32,.68,r));
+      vec3 sclera = vec3(.41,.34,.30)*(1.-.87*smoothstep(.32,.68,r));
       diffuseColor.rgb = mix(iris*smoothstep(.12,.16,r),sclera,smoothstep(.3,.34,r));
-      diffuseColor.rgb += .32*(1.-smoothstep(.02,.062,length(vEye.xy-vec2(-.105,.09))));
+      diffuseColor.rgb +=  .58*(1.-smoothstep(.025,.074,length(vEye.xy-vec2(-.105,.09))));
     `,
       )
   }
@@ -85,10 +86,19 @@ export function fitEyes(head: THREE.Mesh) {
     head.add(eye, lid)
     eyelids.push(lid)
   }
-  let elapsed = 0
+  let elapsed = 0,
+    nextBlink = 2.85,
+    cycle = 0
+  const intervals = [3.78, 2.48, 4.61, 3.13]
   return (dt: number) => {
-    elapsed = (elapsed + dt) % 4.23
-    const blink = 1 - THREE.MathUtils.smoothstep(Math.abs(elapsed - 2.85), 0.015, 0.104)
+    elapsed += dt
+    if (elapsed > nextBlink + 0.18) {
+      elapsed -= nextBlink
+      nextBlink = intervals[cycle++ % intervals.length]
+    }
+    // The upper lid drops more quickly than it reopens.
+    const t = elapsed - nextBlink
+    const blink = THREE.MathUtils.smoothstep(t, -0.076, 0) - THREE.MathUtils.smoothstep(t, 0.016, 0.164)
     for (const lid of eyelids) lid.morphTargetInfluences![0] = blink
   }
 }

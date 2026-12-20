@@ -50,6 +50,7 @@ export class FabricAir {
     meanArea: number,
     exposure: number,
     groundStride = 0,
+    wake?: THREE.Vector3,
   ) {
     this.normal.fromArray(normals, i * 3)
     const area = this.normal.length()
@@ -70,6 +71,7 @@ export class FabricAir {
     this.airVelocity.y =
       windSpeed * exposure * (0.09 + 0.19 * Math.sin(eddy * 0.8 - exposure * 3) + 0.08 * Math.sin(phase * 2.7 + side)) +
       2.3 * groundStride * exposure ** 2
+    if (wake) this.airVelocity.add(wake)
     this.relativeAir.copy(velocity).sub(this.airVelocity)
     const normalSpeed = this.relativeAir.dot(this.normal)
     // Implicit quadratic drag cannot overshoot the air velocity at full boost.
