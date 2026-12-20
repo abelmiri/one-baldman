@@ -109,9 +109,20 @@ async page => {
         'fixture failed laser destruction',
       )
     }
+    const debris = destruction.chunks.filter(c => c.owner === fountain)
+    assert(debris.length > 12, 'fountain was merged into large slabs')
+    for (const piece of debris) {
+      assert(piece.body && piece.colliders.length, 'fountain fragment missing physics')
+      for (const cell of piece.solids) {
+        const size = cell.bounds.getSize(new T.Vector3())
+        assert(Math.max(size.x, size.z) < 4.5, 'intact fountain disc')
+        assert(cell.structural, 'water became solid debris')
+      }
+    }
     city.update(1)
     assert(!city.jets.visible, 'destroyed fountain still spraying')
     lab.reset()
+    assert(!fountain.damaged && fountain.colliders.length, 'reset failed to restore fountain')
     assert(!pavilion.damaged && pavilion.colliders.length === 13 && !lamp.damaged, 'reset failed to restore map')
     return { passed: true, pavilion: true, tools: ['impact', 'laser', 'wind'], fixtures: props.length }
   })

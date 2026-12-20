@@ -1,4 +1,5 @@
 import { acquireStackGroup, releaseStackGroup } from './StackCollisionGroups'
+import type { TowerFragments } from './TowerFragments'
 import { subtractBox } from './TowerDamage'
 import * as THREE from 'three'
 import RAPIER from '@dimforge/rapier3d'
@@ -83,6 +84,7 @@ export class FallingStoreys {
     private orientation = new THREE.Quaternion(),
     private deposit?: (point: THREE.Vector3Like, height: number) => void,
     private rubble?: (course: number, point: THREE.Vector3, rotation: THREE.Quaternion) => void,
+    private fragments?: TowerFragments,
   ) {}
 
   release(
@@ -404,6 +406,21 @@ export class FallingStoreys {
         point.y = Math.max(ground, point.y)
         this.rubble!(course, point, face)
       })
+    }
+    if (this.fragments) {
+      this.pose.makeRotationFromQuaternion(rotation)
+      this.pose.setPosition(this.position.copy(section.center).applyQuaternion(rotation).negate().add(center))
+      for (const { mesh, index, matrix } of section.pieces) {
+        if (mesh.geometry.type !== 'BoxGeometry') continue
+        const color = new THREE.Color()
+        mesh.getColorAt(index, color)
+        this.fragments.breakPanel(
+          this.matrix.multiplyMatrices(this.pose, matrix),
+          color,
+          center,
+          Math.max(0, -velocity.y),
+        )
+      }
     }
     this.removeSection(section)
     rotation.multiply(this.orientation)

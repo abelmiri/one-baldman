@@ -28,7 +28,14 @@ test('the impact plane responds to speed, contact location and both axes of rota
   const central = new CrushPlane(tower, center, up, 7)
   assert(plane.drop > slow.drop && central.drop > plane.drop)
   const box = new THREE.Box3(new THREE.Vector3(-6, 0, -4), new THREE.Vector3(6, 4, 4))
-  const parts = plane.clip(box, 4)
+  const removed = []
+  const parts = plane.clip(box, 4, removed)
+  const volume = b => {
+    const { x, y, z } = b.getSize(new THREE.Vector3())
+    return x * y * z
+  }
+  assert(removed.length > 0)
+  assert(Math.abs([...parts, ...removed].reduce((sum, b) => sum + volume(b), 0) - volume(box)) < 1e-6)
   assert(parts.length > 1 && parts.length <= 64)
   for (const part of parts) {
     const p = part.getCenter(new THREE.Vector3())

@@ -19,6 +19,16 @@ function arc(radius: number, y: number, steps: number) {
   })
 }
 
+// Each sector follows the intact twelve-sided cylinder, including its center.
+export function fountainSectors(count: 4 | 12) {
+  const angle = (2 * Math.PI) / count
+  const geometry = new THREE.CylinderGeometry(1, 1, 1, 12 / count, 1, false, 0, angle)
+  return Array.from({ length: count }, (_, i) => ({
+    geometry,
+    matrix: new THREE.Matrix4().makeRotationY(i * angle),
+  }))
+}
+
 export function civicShell() {
   const drum = ring([-0.5, 0.5].flatMap(y => [...arc(1, y, 1), ...arc(0.71, y, 1)]))
   const rim = ring([-0.5, 0.5].flatMap(y => [...arc(1, y, 1), ...arc(0.64, y, 1)]))

@@ -34,7 +34,7 @@ export class CrushPlane {
 
   /** Approximate the cut with bounded box strips so the same instanced
    * panels and cuboid colliders can still be hit and detached later. */
-  clip(box: THREE.Box3, top: number) {
+  clip(box: THREE.Box3, top: number, removed?: THREE.Box3[]) {
     const { min, max } = box
     const { x, z } = this.gradient
     const height = (u: number, v: number) => top - this.drop - x * (u - this.center.x) - z * (v - this.center.z)
@@ -54,6 +54,13 @@ export class CrushPlane {
         const u = min.x + (dx * i) / nx,
           v = min.z + (dz * j) / nz
         const y = Math.min(max.y, height(u + dx / (2 * nx), v + dz / (2 * nz)))
+        if (removed && max.y - y > 0.001)
+          removed.push(
+            new THREE.Box3(
+              new THREE.Vector3(u, y - min.y > 0.06 ? y : min.y, v),
+              new THREE.Vector3(u + dx / nx, max.y, v + dz / nz),
+            ),
+          )
         if (y - min.y > 0.06)
           parts.push(new THREE.Box3(new THREE.Vector3(u, min.y, v), new THREE.Vector3(u + dx / nx, y, v + dz / nz)))
       }

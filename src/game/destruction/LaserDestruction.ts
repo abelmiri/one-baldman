@@ -731,7 +731,9 @@ export class LaserDestruction {
         .filter((cell): cell is LaserSolid => !!cell)
     }
     const limit = owner.kind === 'pebble' ? 1 : owner.kind === 'prop' ? 4 : stone ? 6 : 10
-    const groups = propPieces(solids, point, limit)
+    // Keep authored prop fragments independent instead of merging them back into large slabs.
+    const authored = owner.kind === 'prop' && owner.parts.some(part => part.fractureParts?.length)
+    const groups = authored ? solids.map(cell => [cell]) : propPieces(solids, point, limit)
     this.chunks.splice(this.chunks.indexOf(source), 1)
     source.mesh.geometry.dispose()
     for (const [index, cells] of groups.entries()) {
@@ -1843,7 +1845,7 @@ export class LaserDestruction {
       if (chunk.body && !chunk.settled) {
         chunk.mesh.position.copy(chunk.body.translation())
         chunk.mesh.quaternion.copy(chunk.body.rotation())
-        if (chunk.body.isSleeping()) {
+        if (!chunk.owner.towerDebris && chunk.body.isSleeping()) {
           // Keep the local frame and exact colliders for character contact and lasers,
           // while resting rubble stays outside the dynamic solver until hit by wind.
           chunk.body.setBodyType(RAPIER.RigidBodyType.Fixed, false)

@@ -12,7 +12,7 @@ import { CityTextures, type CitySurface } from './CityTextures'
 import { LaserDestruction } from '../destruction/LaserDestruction'
 import type { Destructible, DestructiblePart } from '../destruction/Destructible'
 import { buildingShell, type ShellCell } from './BuildingShell'
-import { CIVIC_SUPPORT_LENGTH, civicShell } from './CivicShell'
+import { CIVIC_SUPPORT_LENGTH, civicShell, fountainSectors } from './CivicShell'
 import { CameraOcclusion } from './CameraOcclusion'
 import {
   OUTER_ROAD_HALF,
@@ -968,22 +968,25 @@ export class City {
     this.box(C.path, fountain.x, 0.02, -39.25, 8, 0.1, 4.5)
     this.fountain = this.fixture('prop', () =>
       this.at(fountain.x, fountain.z, 0, () => {
-        this.put('cylinder', '#c4b389', 0, 0.11, 0, 1.94, 0.22, 1.94)
-        this.put('cylinder', C.trim, 0, 0.3, 0, 1.85, 0.16, 1.85)
+        const base = fountainSectors(12)
+        this.put('cylinder', '#c4b389', 0, 0.11, 0, 1.94, 0.22, 1.94).fractureParts = base
+        this.put('cylinder', C.trim, 0, 0.3, 0, 1.85, 0.16, 1.85).fractureParts = base
         // Match the twelve flat sides of the stone base and retain the water below the coping.
         for (let i = 0; i < 12; i++) {
           const angle = ((i + 0.5) * Math.PI) / 6
           this.at(0, 0, angle, () => this.put('box', C.trim, 0, 0.47, 1.69, 0.97, 0.18, 0.24))
         }
-        this.cityWater.add(
-          'fountain',
-          this.put('cylinder', '#176477', 0, 0.39, 0, 1.62, 0.02, 1.62, 0, null, false, false),
-        )
+        // Hide both water surfaces on destruction without creating solid debris.
+        const water = this.put('cylinder', '#176477', 0, 0.39, 0, 1.62, 0.02, 1.62, 0, null, false, false)
+        water.fractureParts = []
+        this.cityWater.add('fountain', water)
         this.put('cylinder', C.trim, 0, 0.51, 0, 0.46, 0.26, 0.46)
         this.put('cylinder', '#d2bd91', 0, 0.89, 0, 0.23, 0.54, 0.23)
         this.put('cylinder', C.trim, 0, 1.18, 0, 0.44, 0.12, 0.44)
-        this.put('cylinder', C.trim, 0, 1.29, 0, fountain.lip, 0.1, fountain.lip)
-        this.put('cylinder', '#59bcc9', 0, fountain.top - 0.02, 0, fountain.lip, 0.04, fountain.lip)
+        this.put('cylinder', C.trim, 0, 1.29, 0, fountain.lip, 0.1, fountain.lip).fractureParts = fountainSectors(4)
+        const lip = fountain.lip
+        const top = this.put('cylinder', '#59bcc9', 0, fountain.top - 0.02, 0, lip, 0.04, lip, 0, null, false, false)
+        top.fractureParts = []
       }),
     )
     // Parking lot and its small service building.

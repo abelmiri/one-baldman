@@ -10,6 +10,7 @@ import {
   readImpacts,
   type Strike,
 } from './FallingStoreys'
+import { TowerFragments } from './TowerFragments'
 import { CrushPlane } from './CrushPlane'
 import { subtractBox, TowerSupports } from './TowerDamage'
 import { COMPACTION, type RubblePiles } from './RubblePiles'
@@ -26,6 +27,7 @@ const fallAcceleration = 9.81 * BUILDING_GRAVITY_SCALE
 /** Keep supported lower floors in place. Only the unsupported stack above
  * the failing storey rotates and drops onto the compacted slabs. */
 export class TowerCollapse {
+  private fragments?: TowerFragments
   private roofMeshes = new Set<THREE.InstancedMesh>()
   private levels: Level[]
   private mesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>
@@ -104,6 +106,7 @@ export class TowerCollapse {
     this.mesh.castShadow = this.mesh.receiveShadow = true
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     root.add(this.mesh)
+    if (!this.tower.depth) this.fragments = new TowerFragments(root, this.mesh.material)
     // Low-rise shells put their spare ceiling height on the top floor.
     const storey = this.tower.depth && height > 6 * CITY_SCALE ? 2.9 * CITY_SCALE : pitch
     const at = (y: number) =>
@@ -219,6 +222,10 @@ export class TowerCollapse {
       if (this.lean > 0.12) this.detach(i)
       break
     }
+    if (changed && this.fragments) {
+      const intact = this.falling ? this.first : this.standing
+      for (let i = bottom; i <= Math.min(top, intact - 1); i++) this.releaseLoose(i)
+    }
     if (changed) this.upload()
     return changed
   }
@@ -269,6 +276,7 @@ export class TowerCollapse {
         : (point, height) =>
             this.piles.deposit(this.world, point, width, pitch, Math.max(1, Math.round(height / pitch))),
       this.tower.depth ? (course, point, rotation) => this.emitCourse(course, point, rotation) : undefined,
+      this.fragments,
     )
     this.detached.push(falling)
     // Each pair shares a body until ground contact. The actual floor and wall shapes
@@ -492,10 +500,19 @@ export class TowerCollapse {
       const box = mesh.geometry.type === 'BoxGeometry'
       bounds.copy(box ? unit : mesh.geometry.boundingBox!).applyMatrix4(this.pose.multiplyMatrices(inverse, matrix))
       if (!cut.intersectsBox(bounds)) continue
-      const pieces = plane ? plane.clip(bounds, this.standing * this.tower.pitch) : subtractBox(bounds, cut)
+      const removed: THREE.Box3[] | undefined = this.fragments && box ? [] : undefined
+      const pieces = plane ? plane.clip(bounds, this.standing * this.tower.pitch, removed) : subtractBox(bounds, cut)
       if (!pieces) continue
       const color = new THREE.Color()
       mesh.getColorAt(index, color)
+      if (this.fragments && removed) {
+        if (!plane) removed.push(bounds.clone().intersect(cut))
+        for (const lost of removed) {
+          const p = lost.getCenter(this.position)
+          p.y -= level.offset
+          this.fragments.breakPanel(this.pose.compose(p, identity, lost.getSize(size)), color, this.tower.center)
+        }
+      }
       if (
         (mesh.geometry.type === 'ExtrudeGeometry' || level.pieces[i].solid) &&
         !this.cutRoof(level, level.pieces[i], worldCut, color, beam)
@@ -571,6 +588,52 @@ export class TowerCollapse {
     return changed
   }
 
+  // Follow connections from the floor below through the actual cut boxes.
+  // A trim strip can hang from a wall, but cannot hold up a concrete island.
+  private releaseLoose(index: number) {
+    const level = this.levels[index]
+    const unit = new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5))
+    const box = ({ position, rotation, collider }: Support) => {
+      const half = (collider.shape as RAPIER.Cuboid).halfExtents
+      return unit
+        .clone()
+        .applyMatrix4(this.pose.compose(position, rotation, this.position.copy(half).multiplyScalar(2)))
+        .expandByScalar(0.005)
+    }
+    const connected = index ? this.levels[index - 1].supports.map(box) : []
+    const loose = <T>(items: T[], bounds: (item: T) => THREE.Box3) => {
+      const pending = new Map(items.map(item => [item, bounds(item)] as const))
+      if (!index) {
+        for (const [item, b] of pending) {
+          if (b.min.y > 0) continue
+          connected.push(b)
+          pending.delete(item)
+        }
+      }
+      for (const anchor of connected) {
+        for (const [item, b] of pending) {
+          if (!anchor.intersectsBox(b)) continue
+          connected.push(b)
+          pending.delete(item)
+        }
+      }
+      return pending
+    }
+    const supports = loose(level.supports, box)
+    for (const support of supports.keys()) this.remove(support.collider)
+    level.supports = level.supports.filter(s => !supports.has(s))
+    const pieces = loose(level.pieces, p => unit.clone().applyMatrix4(p.matrix).expandByScalar(0.005))
+    for (const { mesh, index, matrix } of pieces.keys()) {
+      const color = new THREE.Color()
+      mesh.getColorAt(index, color)
+      this.fragments!.breakPanel(matrix, color, this.tower.center)
+      mesh.setMatrixAt(index, hidden)
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh === this.mesh) this.vacant.push(index)
+    }
+    level.pieces = level.pieces.filter(p => !pieces.has(p))
+  }
+
   private slot() {
     const slot = this.vacant.pop()
     if (slot !== undefined) return slot
@@ -614,6 +677,15 @@ export class TowerCollapse {
     const level = this.levels[index]
     const { pitch, center, width } = this.tower
     level.broken = true
+    const offset = (index - base) * (pitch - packed)
+    if (this.fragments) {
+      for (const { mesh, index, matrix } of level.pieces) {
+        this.pose.copy(matrix).elements[13] -= offset
+        const color = new THREE.Color()
+        mesh.getColorAt(index, color)
+        this.fragments.breakPanel(this.pose, color, center, this.speed)
+      }
+    }
     this.clearLevel(level)
     const y = index * pitch + packed / 2
     // Ejected material spreads around the foot of the stack. The upper
@@ -655,7 +727,6 @@ export class TowerCollapse {
         )
       }
     level.offset = NaN
-    const offset = (index - base) * (pitch - packed)
     const front = center.clone().setY(y - offset)
     if (this.rubble)
       this.emitCourse(
@@ -773,6 +844,7 @@ export class TowerCollapse {
   }
 
   step(dt: number) {
+    this.fragments?.step(dt)
     const packed = this.packed
     const { pitch, floors, width, center } = this.tower
     for (let i = this.flying.length - 1; i >= 0; i--) {
@@ -854,6 +926,7 @@ export class TowerCollapse {
   }
 
   dispose() {
+    this.fragments?.dispose()
     for (const mesh of this.roofMeshes) {
       mesh.removeFromParent()
       mesh.geometry.dispose()
